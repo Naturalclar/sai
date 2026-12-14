@@ -147,3 +147,19 @@ test('mergeMeta: continued_from / continued_to / continued_at は入る・消せ
   assert.match(mergeMeta({}, { continued_to: 'x'.repeat(301) }).error, /長すぎ/)
   assert.match(mergeMeta({}, { continued_at: 'きのう' }).error, /ISO/)
 })
+
+test('MetaStore: 複数のアーカイブと表示名を並行して更新できる', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sai-meta-'))
+  try {
+    const store = new MetaStore(join(dir, 'session-meta.json'))
+    const archived_at = '2026-01-01T00:00:00.000Z'
+    await Promise.all([
+      store.update('a', (m) => ({ ...m, name: 'A' })),
+      store.update('a', (m) => ({ ...m, archived_at })),
+      store.update('b', (m) => ({ ...m, archived_at })),
+    ])
+    assert.deepEqual((await store.all()).entries, { a: { name: 'A', archived_at }, b: { archived_at } })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

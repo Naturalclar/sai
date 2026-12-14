@@ -32,6 +32,7 @@ import { entityId } from '../../shared/entity.ts'
 import { eventKind } from '../../shared/events.ts'
 import { FREE_NOTE, holdingLabel, START_ASK_NOTE } from '../../shared/holding.ts'
 import { isRemoteHost } from '../../shared/host.ts'
+import { isArchivedAt } from '../../shared/meta.ts'
 import { modeName, modeRefusesMcpSend, modeSkipsRules, replyModeOf, skipModeInArgs } from '../../shared/permissions.ts'
 import { stepLabel } from '../../shared/progress.ts'
 import { replyBlockedReason } from '../../shared/reply.ts'
@@ -172,6 +173,23 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
             })
             .join('\n'),
         )
+      },
+    },
+    {
+      name: 'sai_archive',
+      scope: 'archive',
+      description: '指定したセッションを SAI の一覧とフィードから隠す。履歴は残り、新しい記録が届くと一覧に戻る。対象は sai_sessions の完全な id で1件ずつ指定する。',
+      inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'アーカイブするセッションの完全な id' } }, required: ['id'] },
+      run: async (args) => {
+        const id = mcpStr(args.id)
+        const requestedAt = Date.now()
+        const { sessions } = await store.sessions(QUEUE_DAYS)
+        const target = sessions.find((s) => s.id === id)
+        if (!target) return textResult('そのセッションは見つかりません（sai_sessions の id を渡してください）', true)
+        // 対象を確認したあとに新しい行が来たら、自動で一覧に戻るようにする。
+        const archivedAt = new Date(Math.max(requestedAt, Date.parse(target.end))).toISOString()
+        await ctx.metaStore.update(id, (meta) => isArchivedAt(meta, target.end) ? meta : { ...meta, archived_at: archivedAt })
+        return textResult(`アーカイブしました: ${id}`)
       },
     },
     {

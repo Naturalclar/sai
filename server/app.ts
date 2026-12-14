@@ -1747,8 +1747,7 @@ export function createApp(
     // 結果が決まっていたらアーカイブする。`path` が前の呼び出しで記録済みのぶん（この仕組みより前の解説）もここで拾う。
     // 名前・許可モードは残すので、今のメタに重ねる
     if (!running && (rec.path || rec.missing)) {
-      const meta = await metaStore.get(rec.session).catch(() => null)
-      if (!meta?.archived_at) await metaStore.set(rec.session, { ...meta, archived_at: new Date().toISOString() }).catch(() => {})
+      await metaStore.update(rec.session, (meta) => meta.archived_at ? meta : { ...meta, archived_at: new Date().toISOString() }).catch(() => {})
     }
     const root = await realpath(explainTmp).catch(() => '')
     const exists = !!rec.path && !!root && (await briefHtmlOk(rec.path, root))
@@ -2594,7 +2593,7 @@ export function createApp(
     const failed = await spawnNewClaude(req, id, session, cwd, text, meta)
     if (failed) return refuse(500, failed)
     // 前のセッションに「→ 続き」を書く（#442）。アーカイブはしない（人が決める）
-    if (handoff) await metaStore.set(from.id, { ...((await metaStore.get(from.id)) ?? {}), continued_to: id, continued_at: handoffTs })
+    if (handoff) await metaStore.update(from.id, (meta) => ({ ...meta, continued_to: id, continued_at: handoffTs }))
     // 人が始めたターン（メッセージの連鎖ではない。#311）
     agents.launched(id, undefined)
     const payload: NewSessionResponse = { accepted: true, id, agent: 'claude', session, cwd, via: 'process' }
@@ -4110,11 +4109,11 @@ export function createApp(
     } catch (err) {
       return error(res, 400, err instanceof Error ? err.message : 'bad body')
     }
-    const { meta, error: reason } = mergeMeta((await metaStore.get(id)) ?? {}, body)
+    const { error: reason } = mergeMeta({}, body)
     if (reason) return error(res, 400, reason)
     const { sessions } = await store.sessions(days)
     if (!sessions.some((s) => s.id === id)) return error(res, 404, 'session not found in window')
-    const saved = await metaStore.set(id, meta)
+    const saved = await metaStore.update(id, (current) => mergeMeta(current, body).meta)
     const payload: SessionMetaResponse = { id, meta: saved ?? {} }
     return json(res, payload)
   }

@@ -29,6 +29,7 @@ function sanitize(obj: unknown): MetaMap {
 export class MetaStore {
   readonly path: string
   private cache: Cached | null = null
+  private writes: Promise<void> = Promise.resolve()
 
   constructor(path: string) {
     this.path = path
@@ -64,7 +65,21 @@ export class MetaStore {
    * 返り値は保存後の値（消したら undefined）
    */
   async set(id: string, meta: SessionMeta): Promise<SessionMeta | undefined> {
+    return this.update(id, () => meta)
+  }
+
+  /** 複数セッションを同時に片付けても、一覧や表示名の更新を上書きしないよう、読み取りから保存までを直列にする。 */
+  update(id: string, change: (current: SessionMeta) => SessionMeta): Promise<SessionMeta | undefined> {
+    const result = this.writes.then(() => this.writeUpdate(id, change))
+    this.writes = result.then(() => {}, () => {})
+    return result
+  }
+
+  private async writeUpdate(id: string, change: (current: SessionMeta) => SessionMeta): Promise<SessionMeta | undefined> {
     const { entries } = await this.all()
+    const current = entries[id] ?? {}
+    const meta = change(current)
+    if (meta === current) return entries[id]
     const next: MetaMap = { ...entries }
     if (isEmptyMeta(meta)) delete next[id]
     else next[id] = meta

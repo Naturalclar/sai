@@ -11,7 +11,7 @@ import { startRefusal } from '../../shared/holding.ts'
 import { FakeWorkGit } from '../git/workStateFake.ts'
 import { AGENT_TEXT_MAX_CHARS, AGENT_TURN_MAX_BUDGET_USD, deliveredFromTailnet } from '../../shared/agentMessages.ts'
 import { DEFAULT_PORT } from '../../shared/port.ts'
-import type { Replying } from '../../shared/types.ts'
+import type { Replying, SessionMetaResponse } from '../../shared/types.ts'
 import { createApp } from '../app.ts'
 import { Approvals } from '../approvals/approvals.ts'
 import { Authenticator } from '../auth.ts'
@@ -62,6 +62,7 @@ const whois: Record<string, WhoisInfo> = {
   '100.64.0.2': { login: 'me@example.com', tagged: false, node: 'laptop', caps: { [MCP_CAP]: [{ tools: ['send'], origins: [DASH] }] } },
   '100.64.0.3': { login: 'tagged-devices', tagged: true, node: 'ci', caps: {} },
   '100.64.0.4': { login: 'tagged-devices', tagged: true, node: 'ci', caps: { [MCP_CAP]: [{ tools: ['read'] }] } },
+  '100.64.0.6': { login: 'tagged-devices', tagged: true, node: 'cleanup', caps: { [MCP_CAP]: [{ tools: ['archive'] }] } },
   '100.64.0.5': { login: 'orch@example.com', tagged: false, node: 'orch', caps: { [MCP_CAP]: [{ tools: ['send'], unattended_projects: ['O/R'] }] } },
 }
 /** capability の無いユーザーの端末 */
@@ -553,4 +554,33 @@ test('/mcp: sai_record は send の capability があるときだけ記録し、
   assert.match(list.text, /送れない: Muse のセッションには SAI から返信できません/)
   const detail = await call('sai_session', { id: 'chat-a@muse' }, SENDER)
   assert.match(detail.text, /答える/)
+})
+
+test('/mcp: 完了した解説を ID で片付ける。履歴と名前は残り、新しい記録で一覧に戻る', async () => {
+  const archiver = { 'X-Forwarded-For': '100.64.0.6' }
+  const args = { id: 'brief-a@r' }
+  const target = row(minutesAgo(3), 'brief-a', { repo: 'r', user_text: '/brief-pr A', text: '解説 A' })
+  const other = row(minutesAgo(2), 'brief-b', { repo: 'r', user_text: '/brief-pr B', text: '解説 B' })
+  await appendFile(feedFile, [target, other].map((r) => JSON.stringify(r) + '\n').join(''))
+  const metaUrl = `${base}/api/sessions/brief-a%40r/meta`
+  const put = await fetch(metaUrl, { method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify({ name: '解説 A' }) })
+  assert.equal(put.status, 200)
+  assert.deepEqual(await toolNames(archiver), ['sai_archive'])
+  assert.equal((await call('sai_archive', args, CI_READ)).isError, true)
+  assert.equal((await call('sai_archive', args, SENDER)).isError, true)
+  assert.equal((await call('sai_archive', { id: '解説 A' }, archiver)).isError, true)
+  assert.match((await call('sai_sessions', {})).text, /brief-a@r/)
+
+  assert.match((await call('sai_archive', args, archiver)).text, /brief-a@r/)
+  const first = (await (await fetch(metaUrl)).json()) as SessionMetaResponse
+  assert.equal(first.meta.name, '解説 A')
+  assert.ok(first.meta.archived_at)
+  assert.equal((await call('sai_archive', args, archiver)).isError, undefined)
+  assert.deepEqual(await (await fetch(metaUrl)).json(), first)
+  const list = await call('sai_sessions', {})
+  assert.doesNotMatch(list.text, /brief-a@r/)
+  assert.match(list.text, /brief-b@r/)
+  assert.match((await call('sai_session', args)).text, /解説 A/)
+  await appendFile(feedFile, JSON.stringify(row(new Date(Date.parse(first.meta.archived_at) + 1000), 'brief-a', { repo: 'r', text: '追加の返答' })) + '\n')
+  assert.match((await call('sai_sessions', {})).text, /brief-a@r/)
 })

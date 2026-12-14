@@ -219,6 +219,14 @@
 
 - 呼び出し元の LLM が許可を聞かないエージェントを動かせてしまう。
 
+### capability にリポジトリを書いたときだけ、許可を聞かないモードにも送る（#922）
+
+- 前は `modeSkipsRules()`（Auto mode と素通し）の相手には一律に送らなかった。tailnet の別のエージェント（オーケストレータ）から Auto mode のセッションに頼むには `sai_suggest` で案を置き、人が画面で送るしかなく、画面を見ていないと進まなかった。
+- 開け方は、新しい scope（`send_auto` など）ではなく capability の項目 `unattended_projects` にリポジトリを書く形にした（人の決定）。`send` の grant だけでは開かず、ACL を書いた人がリポジトリごとに開ける。
+- 最初は Auto mode だけを開ける案だったが、人の決定の更新で、書いたリポジトリなら素通し（`bypassPermissions`）にも同じように送れるようにした。そのため項目の名前は Auto だけを指さない `unattended_projects` にした。
+- 前の断りはいまのメタだけを見ていた。`sai_start`（#896）と同じく、回っているターンを起こしたときのモードと `SAI_CLAUDE_ARGS` も見るようにした（メタを戻しても、回っているターンのあとに預かりが回るとそのモードのままになるため）。
+- 判定は `modeRefusesMcpSend()` を新しく作り、ループ・待ちの `modeSkipsRules()` と `sai_start` の `modeRefusesStartDraft()` の線は変えていない。1 ホップの制限・`McpSendLimiter`・`usageRefusal()` / `budgetRefusal()`・`--max-budget-usd`・返答の対応もそのまま。
+
 ### 案を置く `sai_suggest` を別の範囲 `draft` にした（#565）
 
 - 前は Manager の提案をフィードで `@` から宛先を選んで貼っていた。宛先を選び直す手間と貼り間違いを減らすため、宛先の入力欄に「案」として置けるようにした。

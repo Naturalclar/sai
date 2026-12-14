@@ -32,7 +32,7 @@ import { entityId } from '../../shared/entity.ts'
 import { eventKind } from '../../shared/events.ts'
 import { FREE_NOTE, holdingLabel, START_ASK_NOTE } from '../../shared/holding.ts'
 import { isRemoteHost } from '../../shared/host.ts'
-import { modeName, modeSkipsRules, replyModeOf } from '../../shared/permissions.ts'
+import { modeName, modeRefusesMcpSend, modeSkipsRules, replyModeOf, skipModeInArgs } from '../../shared/permissions.ts'
 import { stepLabel } from '../../shared/progress.ts'
 import { replyBlockedReason } from '../../shared/reply.ts'
 import type { ReplyError, ReplyResponse, SessionHolding, SessionSummary } from '../../shared/types.ts'
@@ -40,12 +40,13 @@ import { AGENT_POLL_MS, QUEUE_DAYS } from '../appContext.ts'
 import type { AppContext } from '../appContext.ts'
 import type { Identity } from '../auth.ts'
 import { selfHost } from '../host.ts'
-import { mcpAccess, normalizeOrigin } from './access.ts'
+import { mcpAccess, normalizeOrigin, unattendedListed } from './access.ts'
 import type { McpAccess } from './access.ts'
 import { handleRpc, protocolVersionOk, textResult } from './protocol.ts'
 import type { McpTool } from './protocol.ts'
 import { appendRecord, parseRecordArgs, recordRow } from './record.ts'
 import type { McpSendLimiter } from './sendLimit.ts'
+import { splitArgs } from '../reply/runner.ts'
 
 /** 回数の枠は持ち主の `createApp()` が作ったものを足して渡す */
 export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }) {
@@ -71,7 +72,7 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
    * （承認のバブル）も足す。待ち・答え待ち・預かり・処理中（端末で人が回しているターンも）のどれかがあれば空きではない。
    * 送れない相手（別のマシン・素通し・合成 ID など）には「空き」も理由も付けない
    */
-  const mcpHoldingsOf = async (list: SessionSummary[], only?: string) => {
+  const mcpHoldingsOf = async (list: SessionSummary[], access: McpAccess, only?: string) => {
     const { sessions } = await settleWaiting(list)
     const pending = await approvalsNow(sessions)
     const byDefault = (await settingsStore.get()).reply_mode
@@ -82,7 +83,7 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
     const holdings = await holdingsOf(
       sessions,
       (s) => (mcpBusy(s.id) ? 'busy' : active.get(s.id) ? 'terminal' : s.waiting || (pending[s.id]?.length ?? 0) > 0 ? 'waiting' : (queued[s.id]?.items.length ?? 0) > 0 ? 'queued' : ''),
-      (s) => !mcpSendRefusal(s, byDefault),
+      (s) => !mcpSendRefusal(s, byDefault, access),
       only === undefined ? {} : { only },
     )
     return { sessions, pending, byDefault, read, active, holdings }
@@ -97,17 +98,31 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
   const mcpNum = (v: unknown, fallback: number, min: number, max: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.floor(v))) : fallback)
 
   /**
-   * tailnet から送れない相手なら理由。アーカイブ済み・返信できない（別のマシン・合成 ID など）に加えて、
-   * **ルールに関係なく通るモード（bypassPermissions / auto）を選んだセッションには送らない**（tailnet の呼び出し元の LLM が、許可を聞かないエージェントを動かせてしまう。#253 / #691）
+   * 相手が回るときの、ルールに関係なく通るモード（Auto mode・素通し）。無ければ空。見るのは `sai_start`（#896）と同じ 3 か所:
+   * いまのメタ（設定の既定が素通しなら、メタに何も無いセッションも素通しで回る。#582。既定が付くのは Claude だけで、
+   * `--permission-mode` を渡す先が無い Codex / OpenCode には付けない）・**いま回っているターンを起こしたときのモード**
+   * （起こしたあとでメタを戻しても、そのターンはそのモードのまま。預かりはそのターンのあとに回る）・運用者が `SAI_CLAUDE_ARGS` で渡しているモード（Claude だけ）
    */
-  const mcpSendRefusal = (s: SessionSummary, byDefault: string): string => {
+  const unattendedModeOf = (s: SessionSummary, byDefault: string): string => {
+    const mode = replyModeOf(s.meta?.permission_mode, s.agent === 'claude' ? byDefault : '')
+    if (modeSkipsRules(mode)) return mode
+    const launched = run.snapshot()[s.id]?.permission_mode ?? ''
+    if (modeSkipsRules(launched)) return launched
+    return s.agent === 'claude' ? skipModeInArgs(splitArgs(process.env.SAI_CLAUDE_ARGS)) : ''
+  }
+
+  /**
+   * tailnet から送れない相手なら理由。アーカイブ済み・返信できない（別のマシン・合成 ID など）に加えて、
+   * **ルールに関係なく通るモード（bypassPermissions / auto）のセッションには、呼び出し元の capability の `unattended_projects` に
+   * 相手のリポジトリが書いてあるときだけ送る**（tailnet の呼び出し元の LLM が、許可を聞かないエージェントを動かせてしまう。#253 / #691 / #922）。
+   * 判定は modeRefusesMcpSend() の 1 つで、理由は呼び出し元ごとに変わる（`sai_sessions` の「送れない」も呼び出し元の capability で出し分ける）
+   */
+  const mcpSendRefusal = (s: SessionSummary, byDefault: string, access: McpAccess): string => {
     if (s.archived) return 'アーカイブ済み'
     const blocked = replyBlockedReason(s, selfHost())
     if (blocked) return blocked
-    // 設定の既定が素通しなら、メタに何も無いセッションも素通しで回る（#582）。既定が付くのは Claude だけ
-    // （`--permission-mode` を渡す先が無い Codex / OpenCode まで断らない）
-    const mode = replyModeOf(s.meta?.permission_mode, s.agent === 'claude' ? byDefault : '')
-    if (modeSkipsRules(mode)) return `許可を聞かないモード（${modeName(mode)}）のセッションには tailnet から送れません`
+    const mode = unattendedModeOf(s, byDefault)
+    if (modeRefusesMcpSend(mode, unattendedListed(access, s.project))) return `許可を聞かないモード（${modeName(mode)}）のセッションには、capability の unattended_projects にリポジトリが書いていないので tailnet から送れません`
     return ''
   }
 
@@ -141,17 +156,19 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
         const { sessions: all } = await sessionsWithMeta(MCP_LIST_DAYS)
         const list = all.filter((s) => !s.archived && (!project || s.project === project))
         if (list.length === 0) return textResult('セッションはありません')
-        const { sessions, pending, byDefault, read, active, holdings } = await mcpHoldingsOf(list)
+        const { sessions, pending, byDefault, read, active, holdings } = await mcpHoldingsOf(list, access)
         // 呼んだ人が見た量を覚える（#795。着手の依頼を送る時点で、ここから大きく増えていたら送らない）
         seenContext.set(mcpFrom(access), new Map([...read].map(([id, p]) => [id, p.context_tokens])))
         return textResult(
           sessions
             .map((s) => {
-              const why = mcpSendRefusal(s, byDefault)
+              const why = mcpSendRefusal(s, byDefault, access)
+              // 送れる相手が許可を聞かないモードなら印を付ける（capability で開けた相手。#922）
+              const unattended = why ? '' : unattendedModeOf(s, byDefault)
               const waiting = clipReply((s.waiting || pending[s.id]?.[0]?.text || '').split('\n')[0] ?? '', 120)
               // 読み直す量と間（#761）。割り振る側が、小さくて温かい相手を選べるように。間は、このマシンの、回っても待ってもいないセッションにだけ
               const e = agentEntry(s, mcpBusy(s.id), read.get(s.id)?.context_tokens ?? 0, undefined, read.has(s.id) && !active.get(s.id) && !waiting ? loopNow() : undefined)
-              return `- ${e.id}「${e.name}」${e.project} ${e.agent}${e.branch ? ` ${e.branch}` : ''}${e.busy ? '（処理中）' : ''}${holdingLabel(mcpHoldingShown(holdings.get(s.id), waiting !== ''))}${waiting ? `（待ち: ${waiting}）` : ''}${why ? `（送れない: ${why}）` : ''}${s.manager_draft ? '（案を置いてある）' : ''}${e.context_tokens ? ` 読み直す量: ${tokensLabel(e.context_tokens)}` : ''}${idleNote(e.idle_ms, e.agent)} 最後の記録: ${s.end}${e.last_text ? ` 最後の発言: ${e.last_text}` : ''}`
+              return `- ${e.id}「${e.name}」${e.project} ${e.agent}${e.branch ? ` ${e.branch}` : ''}${e.busy ? '（処理中）' : ''}${holdingLabel(mcpHoldingShown(holdings.get(s.id), waiting !== ''))}${waiting ? `（待ち: ${waiting}）` : ''}${why ? `（送れない: ${why}）` : ''}${unattended ? `（許可を聞かないモード: ${modeName(unattended)}）` : ''}${s.manager_draft ? '（案を置いてある）' : ''}${e.context_tokens ? ` 読み直す量: ${tokensLabel(e.context_tokens)}` : ''}${idleNote(e.idle_ms, e.agent)} 最後の記録: ${s.end}${e.last_text ? ` 最後の発言: ${e.last_text}` : ''}`
             })
             .join('\n'),
         )
@@ -237,11 +254,11 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
         const { sessions } = await sessionsWithMeta(QUEUE_DAYS)
         // 宛先は id か呼び名（#625）。名前で引くのは送れる相手の中からだけ（id なら、送れない理由をそのまま返す）
         const byDefault = (await settingsStore.get()).reply_mode
-        const found = mcpTarget(sessions, asked, (s) => !mcpSendRefusal(s, byDefault))
+        const found = mcpTarget(sessions, asked, (s) => !mcpSendRefusal(s, byDefault, access))
         if (typeof found === 'string') return textResult(found, true)
         const target = found
         const to = target.id
-        const why = mcpSendRefusal(target, byDefault)
+        const why = mcpSendRefusal(target, byDefault, access)
         if (why) return textResult(`送れません: ${why}`, true)
         const limit = mcpLimiter.refusal(access.caller)
         if (limit) return textResult(limit, true)
@@ -257,7 +274,7 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
         // 待ちの走査は宛先を引いた窓で回す（一覧の窓より広い。一覧の窓の外に居る相手を、引き直しても直らない「状態不明」で断らない）。
         // git・`claude agents`・マージ済みの PR を読むのは宛先の 1 件だけ
         if (startsNewWork(text)) {
-          const { holdings } = await mcpHoldingsOf(sessions.filter((s) => !s.archived), to)
+          const { holdings } = await mcpHoldingsOf(sessions.filter((s) => !s.archived), access, to)
           const no = startAskRefusal(holdings.get(to), context, seenContext.get(mcpFrom(access))?.get(to) ?? 0, false)
           if (no) return textResult(no, true)
         }
@@ -267,11 +284,14 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
         if (out.status !== 202) return textResult(`送れませんでした: ${(out.body as ReplyError).error}`, true)
         const { via, stuck } = out.body as ReplyResponse
         mcpLimiter.record(access.caller)
-        agents.record({ message_id: messageId, from: mcpFrom(access), to, text, since: new Date().toISOString() }, window, context)
-        await appendFile(join(store.directory, 'reply.log'), `--- ${new Date().toISOString()} ${mcpFrom(access)} → ${to} メッセージ ${messageId}（${via}）\n`).catch(() => {})
+        // 送った時点の相手のモード（#922）。許可を聞かないモードの相手に送ったときだけ残す（capability で開けた相手）
+        const unattended = unattendedModeOf(target, byDefault)
+        agents.record({ message_id: messageId, from: mcpFrom(access), to, text, since: new Date().toISOString(), ...(unattended ? { target_mode: unattended } : {}) }, window, context)
+        await appendFile(join(store.directory, 'reply.log'), `--- ${new Date().toISOString()} ${mcpFrom(access)} → ${to} メッセージ ${messageId}（${via}${unattended ? `、${unattended}` : ''}）\n`).catch(() => {})
         const size = tokensLabel(context)
         return textResult(
           `${to}「${sessionLabel(target)}」に送りました（message_id: ${messageId}。${sendHow(via, stuck === true)}）。` +
+            `${unattended ? `相手は許可を聞かないモード（${modeName(unattended)}）で、ツールの許可を人に聞かずに進みます。` : ''}` +
             `${size ? `${via === 'compact' ? '要約の前の相手の文脈は' : '相手が読み直す量は'}${size}（予算の残り ${tokensLabel(Math.max(0, AGENT_TURN_READ_BUDGET - agents.readInTurn(mcpFrom(access), window))) || '0'}）。` : ''}返答は sai_wait で受け取れます`,
         )
       },

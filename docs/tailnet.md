@@ -82,6 +82,7 @@ HTTP 成功時は result.content 内の text を読みます。接続失敗、HT
 | `sai_suggest` | `draft` | 宛先のセッションの入力欄に「案」を置く（#565。送らない・ターンを起こさない。人が画面で入れて送るか捨てる） |
 | `sai_send` | `send` | 別のセッションに頼む・聞く（相手が処理中なら終わってから回る） |
 | `sai_wait` | `send` | `sai_send` の返答を待つ（最大 120 秒。まだならもう一度呼ぶ） |
+| `sai_record` | `send` | 外部エージェント（`muse` / `grokbot` / `dots`）の会話を 1 ターン記録してセッション一覧に並べる。新しい scope は作らず `send` を流用する（ACL の書き換え不要。記録だけでターンは起こさず、SAI から返信もできない） |
 
 - **ループバックからの直アクセスと tailnet のユーザーは `read` と `draft` だけ**（画面で見られる範囲と同じ。`draft` は入力欄に置くだけで、送るのは画面の人）
 - **`send` と、タグ付きの端末からの呼び出しは、tailnet の ACL（grants）で capability を与えたときだけ**。SAI は `tailscale whois` の `CapMap` を読む（Serve の `Tailscale-App-Capabilities` ヘッダは見ない）ので、`tailscale serve --accept-app-caps` は要らない

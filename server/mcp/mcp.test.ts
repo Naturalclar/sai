@@ -183,7 +183,7 @@ test('/mcp: initialize は受ける版を返す。通知は 202。知らない M
 test('/mcp: 読むツールと案を置くツールはローカルと tailnet のユーザー。送る・待つは capability があるときだけ。タグ付きの端末は capability に書いたものだけ（無ければ 403）', async () => {
   assert.deepEqual(await toolNames(), LOOPBACK_TOOLS, 'ループバックは読むのと案を置くだけ（#565）')
   assert.deepEqual(await toolNames(USER), LOOPBACK_TOOLS)
-  assert.deepEqual(await toolNames(SENDER), [...LOOPBACK_TOOLS, 'sai_send', 'sai_wait'].sort())
+  assert.deepEqual(await toolNames(SENDER), [...LOOPBACK_TOOLS, 'sai_record', 'sai_send', 'sai_wait'].sort())
   assert.equal((await mcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, CI)).status, 403)
   assert.deepEqual(await toolNames(CI_READ), READ_TOOLS)
 
@@ -458,4 +458,23 @@ test('/mcp: sai_suggest / sai_send の宛先は呼び名でも書ける。同じ
   assert.equal(hidden.isError, true)
   assert.match(hidden.text, /当たる相手が 2 つあります（うち 1 つは送れないセッション/)
   assert.equal(runner.started.length, started)
+})
+
+test('/mcp: sai_record は send の capability があるときだけ記録し、一覧にセッションとして出る', async () => {
+  const denied = await call('sai_record', { agent: 'muse', session: 'chat-a', user_text: '聞く', text: '答える' }, USER)
+  assert.equal(denied.isError, true, 'capability の無いユーザーには記録させない')
+
+  const bad = await call('sai_record', { agent: 'claude', session: 'chat-a', user_text: '', text: 'x' }, SENDER)
+  assert.equal(bad.isError, true)
+  assert.match(bad.text, /muse \/ grokbot \/ dots/)
+
+  const done = await call('sai_record', { agent: 'muse', session: 'chat-a', user_text: '聞く', text: '答える' }, SENDER)
+  assert.equal(done.isError, undefined)
+  assert.match(done.text, /chat-a@muse/)
+
+  const list = await call('sai_sessions', {}, SENDER)
+  assert.match(list.text, /chat-a@muse/)
+  assert.match(list.text, /送れない: Muse のセッションには SAI から返信できません/)
+  const detail = await call('sai_session', { id: 'chat-a@muse' }, SENDER)
+  assert.match(detail.text, /答える/)
 })

@@ -23,7 +23,7 @@ import type { AgentMessage } from '../reply/agentMessages.ts'
 import { parseTurnUsageLog, TURN_USAGE_FILE } from '../reply/turnUsage.ts'
 import { aggregate } from '../rows/aggregate.ts'
 import { FeedStore } from '../rows/store.ts'
-import { META_FILE, MetaStore } from '../meta/meta.ts'
+import { archiveEvidence, META_FILE, MetaStore } from '../meta/meta.ts'
 import type { MetaMap } from '../meta/meta.ts'
 
 /** 置き場。記録側・サーバと同じ `AGENT_FEED_DIR`（無ければ `~/.agent-feed`） */
@@ -167,10 +167,20 @@ export async function readMeta(dir: string): Promise<MetaMap> {
 
 /** 行をセッションにまとめ、表示名とアーカイブを載せる（新しい順）。アーカイブ済みかはサーバと同じ `isArchivedAt()` */
 export function sessionsOf(rows: FeedRow[], meta: MetaMap = {}): SessionSummary[] {
-  return aggregate(rows).map((s) => {
+  return withMeta(aggregate(rows), meta, new Map())
+}
+
+export async function readSessionsOf(dir: string, rows: FeedRow[], meta: MetaMap): Promise<SessionSummary[]> {
+  const sessions = aggregate(rows)
+  const evidence = await archiveEvidence(new FeedStore(dir), sessions, meta)
+  return withMeta(sessions, meta, evidence.byId)
+}
+
+function withMeta(sessions: SessionSummary[], meta: MetaMap, evidence: Map<string, SessionSummary>): SessionSummary[] {
+  return sessions.map((s) => {
     const m = meta[s.id]
     if (!m) return s
-    return { ...s, meta: m, ...(isArchivedAt(m, s.end) ? { archived: true } : {}) }
+    return { ...s, meta: m, ...(isArchivedAt(m, (m.archive_snapshot && evidence.get(s.id)) || s) ? { archived: true } : {}) }
   })
 }
 

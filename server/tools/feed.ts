@@ -27,7 +27,7 @@ import {
   readTurnUsage,
   resolveSession,
   rowEntity,
-  sessionsOf,
+  readSessionsOf,
   SHARE_CONTEXT_TOKENS,
   SHARE_REWRITE_TOKENS,
   usageRows,
@@ -244,7 +244,7 @@ async function rowsCommand(args: readonly string[], o: Options, io: Io): Promise
     return 2
   }
   const rows = await readRows(io.dir, o.range)
-  const session = pick(sessionsOf(rows, await readMeta(io.dir)), query, o, io)
+  const session = pick(await readSessionsOf(io.dir, rows, await readMeta(io.dir)), query, o, io)
   if (!session) return 1
   const own = rows.filter((r) => rowEntity(r) === session.id)
   const picked = o.all ? own : own.slice(-o.n)
@@ -291,7 +291,7 @@ async function messagesCommand(o: Options, io: Io): Promise<number> {
     return read.rows
   }
   if (o.session) {
-    const session = pick(sessionsOf(await rowsFor(o.range), meta), o.session, o, io)
+    const session = pick(await readSessionsOf(io.dir, await rowsFor(o.range), meta), o.session, o, io)
     if (!session) return 1
     messages = messages.filter((m) => m.from === session.id || m.to === session.id)
   }
@@ -300,7 +300,7 @@ async function messagesCommand(o: Options, io: Io): Promise<number> {
   // 引き当ては、出すメッセージを送った日から今日までの行で見る（返答は送ったあとに来る。古いメッセージのために全部は読まない）
   const today = localDate(io.now.toISOString())
   const rows = await rowsFor({ from: picked.reduce((min, m) => (localDate(m.since) < min ? localDate(m.since) : min), today), to: today })
-  const label = labelOf(sessionsOf(rows, meta))
+  const label = labelOf(await readSessionsOf(io.dir, rows, meta))
   const clip = (text: string | undefined, max: number) => (o.full ? (text ?? '') : head(text, max))
   const items = messageReplies(picked, rows).map(({ message: m, reply, state }) => ({
     message_id: m.message_id,
@@ -345,7 +345,7 @@ async function usageCommand(o: Options, io: Io): Promise<number> {
   // 呼び名は表示名（メタ）で足りればそれで出す。足りないときだけ、題名のために範囲の記録を読む
   const meta = o.by === 'session' ? await readMeta(io.dir) : {}
   const unnamed = o.by === 'session' && picked.some((t) => !meta[t.key]?.name)
-  const titled = unnamed ? labelOf(sessionsOf(await readRows(io.dir, o.range), meta)) : (key: string) => key
+  const titled = unnamed ? labelOf(await readSessionsOf(io.dir, await readRows(io.dir, o.range), meta)) : (key: string) => key
   const label = (key: string): string => (o.by === 'day' ? key : meta[key]?.name ? head(meta[key].name, 24) : titled(key))
   const cells = (t: UsageTotal, name: string) => [name, String(t.turns), tokens(t.input_tokens), tokens(t.output_tokens), tokens(t.cache_read_input_tokens), tokens(t.cache_creation_input_tokens), t.cost_usd.toFixed(2)]
   io.out(`使用量（SAI から回したターンだけ）${rangeNote(o.range)}・${shown(picked.length, totals.length, unit)}・費用は前の行との差（cost_usd は積み上げ）`)

@@ -2,7 +2,7 @@
 // サーバの PUT 受付（server/app.ts）と画面の入力欄（web/src/MetaEditor.tsx）が同じ関数を使い、ずれない。
 import { isPersonaId } from './persona.ts'
 import { REPLY_MODES, isReplyPermissionMode } from './permissions.ts'
-import type { SessionMeta } from './types.ts'
+import type { SessionMeta, SessionSummary } from './types.ts'
 
 export const META_NAME_MAX = 100
 export const META_MODEL_MAX = 64
@@ -34,6 +34,7 @@ export function mergeMeta(current: SessionMeta, input: unknown): { meta: Session
 
   if (raw.archived_at !== undefined) {
     if (raw.archived_at !== null && typeof raw.archived_at !== 'string') return { meta: {}, error: 'archived_at は時刻の文字列で送ってください' }
+    delete meta.archive_snapshot // 画面で戻す・片付け直すときは以前の件数を引き継がない
     const at = (raw.archived_at ?? '').trim()
     if (at) {
       const ms = Date.parse(at)
@@ -107,15 +108,36 @@ export function mergeMeta(current: SessionMeta, input: unknown): { meta: Session
 
 /** 何も無い状態に input を重ねる = 入力の検査。画面の入力欄とファイルの読み込みが使う */
 export function normalizeMeta(input: unknown): { meta: SessionMeta; error: string } {
-  return mergeMeta({}, input)
+  const result = mergeMeta({}, input)
+  if (!result.meta.archived_at || !input || typeof input !== 'object' || !('archive_snapshot' in input)) return result
+  // サーバ自身が保存した件数をメタファイルから読む。古い形式と壊れた印には時刻の判定を使う。
+  const snap = input.archive_snapshot
+  const day = /^\d{4}-\d{2}-\d{2}$/
+  if (!snap || typeof snap !== 'object' || !('since' in snap) || typeof snap.since !== 'string' || !day.test(snap.since)) return result
+  if (!('rows_by_day' in snap) || !snap.rows_by_day || typeof snap.rows_by_day !== 'object' || Array.isArray(snap.rows_by_day)) return result
+  const counts: Record<string, number> = {}
+  for (const [key, count] of Object.entries(snap.rows_by_day)) {
+    if (!day.test(key) || typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1) return result
+    counts[key] = count
+  }
+  if (Object.keys(counts).length) result.meta.archive_snapshot = { since: snap.since, rows_by_day: counts }
+  return result
 }
 
 /**
- * アーカイブ済みか。`archived_at >= そのセッションの最後の行の ts`（アーカイブ後に行が増えると、メタを書き換えずに戻る）。
+ * 日別の行数を比べ、同じ秒の追記も拾う。集計期間より前の日は比較から外す。
  * サーバの応答と、記録を調べる道具（`server/tools/feedRead.ts`）が同じこの 1 つを見る
  */
-export function isArchivedAt(meta: Pick<SessionMeta, 'archived_at'> | undefined, end: string): boolean {
-  return !!meta?.archived_at && Date.parse(meta.archived_at) >= Date.parse(end)
+export function isArchivedAt(meta: SessionMeta | undefined, session: Pick<SessionSummary, 'end' | 'rows_by_day'>): boolean {
+  if (!meta?.archived_at) return false
+  const snap = meta.archive_snapshot
+  if (snap && session.rows_by_day) {
+    return Object.entries(session.rows_by_day).every(([day, count]) => {
+      const seen = snap.rows_by_day[day]
+      return seen === undefined ? day < snap.since : count <= seen
+    })
+  }
+  return Date.parse(meta.archived_at) >= Date.parse(session.end)
 }
 
 /** 何も付いていないか */

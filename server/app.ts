@@ -132,7 +132,7 @@ import { DIGEST_NOTE_MAX, isDigestFeedbackReason, isDigestUsageReason } from '..
 import type { DigestFeedbackRequest, DigestFeedbackResponse } from '../shared/digestFeedback.ts'
 import { isDigestModel, isDigestProvider } from '../shared/digestSettings.ts'
 import type { Digester, Summarizer, SummarizerFactory } from './digest/digest.ts'
-import { META_FILE, MetaStore } from './meta/meta.ts'
+import { archiveEvidence, META_FILE, MetaStore } from './meta/meta.ts'
 import { collectPermissions } from './approvals/permissions.ts'
 import { isReplyPermissionMode, REPLY_MODES, replyModeOf } from '../shared/permissions.ts'
 import { compareUrl, parseUnifiedDiff } from '../shared/diff.ts'
@@ -1398,8 +1398,7 @@ export function createApp(
   /**
    * 集計済みのセッションにメタ（表示名・アーカイブ）とアイコン画像の URL を載せる。store のキャッシュ配列は触らず新しい配列を返す。
    * rev にメタファイルとアイコンの状態も混ぜるので、名前を付けた・画像を差し替えた・アーカイブしただけでも画面のポーリングが拾う。
-   * アーカイブ済みかは `archived_at >= end` で決める（集計 aggregate.ts は JSONL だけから作る、を守る）。
-   * アーカイブ後に行が増えると end が archived_at を追い越すので、メタを書き換えずに自動で戻る
+   * アーカイブ後の記録は共有の isArchivedAt で判定する。
    */
   /**
    * 同じ名前のセッションの添え字（#572）。LABEL_START_DAYS の窓の集計（行が変わったときだけ組み直される）と表示名から決め、
@@ -1461,6 +1460,7 @@ export function createApp(
         if (d) live.set(id, d)
       }
     }
+    const evidence = await archiveEvidence(store, sessions, meta.entries)
     const built = await Promise.all(sessions.map(async (s) => {
         const m = meta.entries[s.id]
         const icon = icons.entries.get(iconKey(s.id))
@@ -1469,7 +1469,7 @@ export function createApp(
         const out: SessionSummary = { ...s, terminal: await terminalOf(s, { soft: true }) }
         if (m) {
           out.meta = m
-          if (isArchivedAt(m, s.end)) out.archived = true
+          if (isArchivedAt(m, (m.archive_snapshot && evidence.byId.get(s.id)) || s)) out.archived = true
         }
         if (icon) out.icon = iconUrl(s.id, icon.version)
         const n = unread.get(s.id)
@@ -1583,7 +1583,7 @@ export function createApp(
         unset.push(`${id}:${number}:${blocked ? 1 : 0}`)
       }
     }
-    return { rev: `${rev}-${meta.rev}-${icons.rev}-${reads.rev}-${[...live].map(([id, d]) => `${id}:${d.at}`).join(',')}-${built.filter((b) => b.start_draft).map((b) => `${b.id}:${b.start_draft!.at}`).join(',')}-${missing.join(',')}-${unset.join(',')}-${shown.key}`, sessions: built }
+    return { rev: `${rev}-${meta.rev}-${icons.rev}-${reads.rev}-${[...live].map(([id, d]) => `${id}:${d.at}`).join(',')}-${built.filter((b) => b.start_draft).map((b) => `${b.id}:${b.start_draft!.at}`).join(',')}-${missing.join(',')}-${unset.join(',')}-${shown.key}-${evidence.rev}`, sessions: built }
   }
 
   /**
@@ -1747,8 +1747,7 @@ export function createApp(
     // 結果が決まっていたらアーカイブする。`path` が前の呼び出しで記録済みのぶん（この仕組みより前の解説）もここで拾う。
     // 名前・許可モードは残すので、今のメタに重ねる
     if (!running && (rec.path || rec.missing)) {
-      const meta = await metaStore.get(rec.session).catch(() => null)
-      if (!meta?.archived_at) await metaStore.set(rec.session, { ...meta, archived_at: new Date().toISOString() }).catch(() => {})
+      await metaStore.update(rec.session, (meta) => meta.archived_at ? meta : { ...meta, archived_at: new Date().toISOString() }).catch(() => {})
     }
     const root = await realpath(explainTmp).catch(() => '')
     const exists = !!rec.path && !!root && (await briefHtmlOk(rec.path, root))
@@ -2594,7 +2593,7 @@ export function createApp(
     const failed = await spawnNewClaude(req, id, session, cwd, text, meta)
     if (failed) return refuse(500, failed)
     // 前のセッションに「→ 続き」を書く（#442）。アーカイブはしない（人が決める）
-    if (handoff) await metaStore.set(from.id, { ...((await metaStore.get(from.id)) ?? {}), continued_to: id, continued_at: handoffTs })
+    if (handoff) await metaStore.update(from.id, (current) => ({ ...current, continued_to: id, continued_at: handoffTs }))
     // 人が始めたターン（メッセージの連鎖ではない。#311）
     agents.launched(id, undefined)
     const payload: NewSessionResponse = { accepted: true, id, agent: 'claude', session, cwd, via: 'process' }
@@ -4110,11 +4109,11 @@ export function createApp(
     } catch (err) {
       return error(res, 400, err instanceof Error ? err.message : 'bad body')
     }
-    const { meta, error: reason } = mergeMeta((await metaStore.get(id)) ?? {}, body)
+    const { error: reason } = mergeMeta({}, body)
     if (reason) return error(res, 400, reason)
     const { sessions } = await store.sessions(days)
     if (!sessions.some((s) => s.id === id)) return error(res, 404, 'session not found in window')
-    const saved = await metaStore.set(id, meta)
+    const saved = await metaStore.update(id, (current) => mergeMeta(current, body).meta)
     const payload: SessionMetaResponse = { id, meta: saved ?? {} }
     return json(res, payload)
   }

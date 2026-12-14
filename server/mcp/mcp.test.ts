@@ -11,7 +11,7 @@ import { startRefusal } from '../../shared/holding.ts'
 import { FakeWorkGit } from '../git/workStateFake.ts'
 import { AGENT_TEXT_MAX_CHARS, AGENT_TURN_MAX_BUDGET_USD, deliveredFromTailnet } from '../../shared/agentMessages.ts'
 import { DEFAULT_PORT } from '../../shared/port.ts'
-import type { Replying } from '../../shared/types.ts'
+import type { FeedResponse, Replying, SessionMetaResponse } from '../../shared/types.ts'
 import { createApp } from '../app.ts'
 import { Approvals } from '../approvals/approvals.ts'
 import { Authenticator } from '../auth.ts'
@@ -62,6 +62,7 @@ const whois: Record<string, WhoisInfo> = {
   '100.64.0.2': { login: 'me@example.com', tagged: false, node: 'laptop', caps: { [MCP_CAP]: [{ tools: ['send'], origins: [DASH] }] } },
   '100.64.0.3': { login: 'tagged-devices', tagged: true, node: 'ci', caps: {} },
   '100.64.0.4': { login: 'tagged-devices', tagged: true, node: 'ci', caps: { [MCP_CAP]: [{ tools: ['read'] }] } },
+  '100.64.0.6': { login: 'tagged-devices', tagged: true, node: 'cleanup', caps: { [MCP_CAP]: [{ tools: ['archive'] }] } },
   '100.64.0.5': { login: 'orch@example.com', tagged: false, node: 'orch', caps: { [MCP_CAP]: [{ tools: ['send'], unattended_projects: ['O/R'] }] } },
 }
 /** capability の無いユーザーの端末 */
@@ -553,4 +554,67 @@ test('/mcp: sai_record は send の capability があるときだけ記録し、
   assert.match(list.text, /送れない: Muse のセッションには SAI から返信できません/)
   const detail = await call('sai_session', { id: 'chat-a@muse' }, SENDER)
   assert.match(detail.text, /答える/)
+})
+
+test('/mcp: 完了した解説を ID で片付ける。履歴と名前は残り、新しい記録で一覧に戻る', async () => {
+  const archiver = { 'X-Forwarded-For': '100.64.0.6' }
+  const args = { id: 'brief-a@r' }
+  const target = row(minutesAgo(3), 'brief-a', { repo: 'r', user_text: '/brief-pr A', text: '解説 A' })
+  const other = row(minutesAgo(2), 'brief-b', { repo: 'r', user_text: '/brief-pr B', text: '解説 B' })
+  await appendFile(feedFile, [target, other].map((r) => JSON.stringify(r) + '\n').join(''))
+  const metaUrl = `${base}/api/sessions/brief-a%40r/meta`
+  const put = await fetch(metaUrl, { method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify({ name: '解説 A' }) })
+  assert.equal(put.status, 200)
+  assert.deepEqual(await toolNames(archiver), ['sai_archive'])
+  assert.equal((await call('sai_archive', args, CI_READ)).isError, true)
+  assert.equal((await call('sai_archive', args, SENDER)).isError, true)
+  assert.equal((await call('sai_archive', { id: '解説 A' }, archiver)).isError, true)
+  assert.match((await call('sai_sessions', {})).text, /brief-a@r/)
+
+  assert.match((await call('sai_archive', args, archiver)).text, /brief-a@r/)
+  const first = (await (await fetch(metaUrl)).json()) as SessionMetaResponse
+  assert.equal(first.meta.name, '解説 A')
+  assert.ok(first.meta.archived_at)
+  assert.equal((await call('sai_archive', args, archiver)).isError, undefined)
+  assert.deepEqual(await (await fetch(metaUrl)).json(), first)
+  const list = await call('sai_sessions', {})
+  assert.doesNotMatch(list.text, /brief-a@r/)
+  assert.match(list.text, /brief-b@r/)
+  assert.match((await call('sai_session', args)).text, /解説 A/)
+  // 記録側の時計が遅れ、元のターンと同じ秒の返信がアーカイブ後に届く。
+  const sameSecond = { ...target, text: '同じ秒に届いた返信' }
+  await appendFile(feedFile, JSON.stringify(sameSecond) + '\n')
+  assert.match((await call('sai_sessions', {})).text, /brief-a@r/)
+  assert.match(await (await fetch(`${base}/api/feed`)).text(), /同じ秒に届いた返信/)
+  assert.equal((await call('sai_archive', args, archiver)).isError, undefined)
+  assert.doesNotMatch((await call('sai_sessions', {})).text, /brief-a@r/)
+  await appendFile(feedFile, JSON.stringify(row(new Date(Date.parse(first.meta.archived_at) + 1000), 'brief-a', { repo: 'r', text: '追加の返答' })) + '\n')
+  assert.match((await call('sai_sessions', {})).text, /brief-a@r/)
+})
+
+test('/mcp: 表示期間外の日に同期された返信で、今日のフィードにもセッションが戻る', async () => {
+  const args = { id: 'delayed@r' }
+  const archiver = { 'X-Forwarded-For': '100.64.0.6' }
+  const earlier = minutesAgo(6 * 24 * 60)
+  const path = join(dir, localDate(earlier.toISOString()) + '.remote.jsonl')
+  const old = row(earlier, 'delayed', { repo: 'r', text: '過去の返信' })
+  const today = row(now, 'delayed', { repo: 'r', text: '今日のセッション' })
+  // 時計が進んだ別端末の翌日ファイルは、通常の一覧が読む日付になるまで復帰の根拠にしない。
+  const tomorrow = minutesAgo(-24 * 60)
+  const futureFile = join(dir, localDate(tomorrow.toISOString()) + '.remote.jsonl')
+  const future = row(tomorrow, 'delayed', { repo: 'r', text: '翌日分の返信' })
+  await writeFile(futureFile, JSON.stringify(future) + '\n')
+  await writeFile(path, JSON.stringify(old) + '\n')
+  await appendFile(feedFile, JSON.stringify(today) + '\n')
+  assert.equal((await call('sai_archive', args, archiver)).isError, undefined)
+  const feed = async () => (await fetch(base + '/api/feed?days=1')).json() as Promise<FeedResponse>
+  const hiddenFeed = await feed()
+  assert.ok(!hiddenFeed.rows.some((r) => r.session === 'delayed'))
+  await appendFile(path, JSON.stringify({ ...old, text: '遅れて届いた返信' }) + '\n')
+  const restoredFeed = await feed()
+  assert.notEqual(restoredFeed.rev, hiddenFeed.rev)
+  assert.ok(restoredFeed.rows.some((r) => r.session === 'delayed'))
+  assert.match((await call('sai_sessions', {})).text, /delayed@r/)
+  assert.equal((await call('sai_archive', args, archiver)).isError, undefined)
+  assert.ok(!(await feed()).rows.some((r) => r.session === 'delayed'))
 })

@@ -79,12 +79,14 @@ HTTP 成功時は result.content 内の text を読みます。接続失敗、HT
 | `sai_sessions` | `read` | 直近 7 日のセッションの一覧（id・呼び名・リポジトリ・処理中か・いま持っているもの（#727。空いているか・ブランチから出ている open な PR と CI・引けた issue の番号・頼まれて未完の依頼の数。機械で引けたときだけ）・待ち（許可・質問）・送れない理由・最後の記録の時刻・最後の発言の 1 行目） |
 | `sai_session` | `read` | そのセッションの直近のやりとり（既定 3 ターン、長いものは切る） |
 | `sai_progress` | `read` | 処理中のターンがいま何をしているか（#302） |
+| `sai_archive` | `archive` | 指定した完全なセッション ID を1件アーカイブする。画面の「アーカイブ済みを見る」から戻せる。新しい記録が届いたときも一覧に戻る。同じ秒の返信も日ごとの記録件数で見分ける。過去の日付の記録が遅れて同期された場合も、一覧とフィードは同じ範囲の件数で復帰を判定する。 |
 | `sai_suggest` | `draft` | 宛先のセッションの入力欄に「案」を置く（#565。送らない・ターンを起こさない。人が画面で入れて送るか捨てる） |
 | `sai_send` | `send` | 別のセッションに頼む・聞く（相手が処理中なら終わってから回る） |
 | `sai_wait` | `send` | `sai_send` の返答を待つ（最大 120 秒。まだならもう一度呼ぶ） |
 | `sai_record` | `send` | 外部エージェント（`muse` / `grokbot` / `dots`）の会話を 1 ターン記録してセッション一覧に並べる。新しい scope は作らず `send` を流用する（ACL の書き換え不要。記録だけでターンは起こさず、SAI から返信もできない） |
 
 - **ループバックからの直アクセスと tailnet のユーザーは `read` と `draft` だけ**（画面で見られる範囲と同じ。`draft` は入力欄に置くだけで、送るのは画面の人）
+- たとえば完了した `/brief-pr` の会話を片付けるなら、`sai_sessions` で対象を選び、それぞれの ID で `sai_archive({"id":"…"})` を呼ぶ。処理の停止や履歴の削除は行わない。呼び出し元には grants の `tools` で `read` と `archive` を与える。既存の `send` だけではアーカイブできない。
 - **`send` と、タグ付きの端末からの呼び出しは、tailnet の ACL（grants）で capability を与えたときだけ**。SAI は `tailscale whois` の `CapMap` を読む（Serve の `Tailscale-App-Capabilities` ヘッダは見ない）ので、`tailscale serve --accept-app-caps` は要らない
 - ブラウザ（tailnet 内の別サイトのページ）から呼ぶときは、**そのページの Origin を capability の `origins` に書く**。書いていない Origin は `403` で、CORS もそれにだけ返す（ループバックからでも、Origin 付きは通さない）
 

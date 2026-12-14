@@ -4,7 +4,7 @@ import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MetaStore } from './meta.ts'
-import { isEmptyMeta, mergeMeta, normalizeMeta } from '../../shared/meta.ts'
+import { isArchivedAt, isEmptyMeta, mergeMeta, normalizeMeta } from '../../shared/meta.ts'
 
 test('normalizeMeta', () => {
   assert.deepEqual(normalizeMeta({ name: ' a  b ' }), { meta: { name: 'a b' }, error: '' })
@@ -146,4 +146,33 @@ test('mergeMeta: continued_from / continued_to / continued_at は入る・消せ
   assert.match(mergeMeta({}, { continued_from: 1 }).error, /文字列/)
   assert.match(mergeMeta({}, { continued_to: 'x'.repeat(301) }).error, /長すぎ/)
   assert.match(mergeMeta({}, { continued_at: 'きのう' }).error, /ISO/)
+})
+
+test('MetaStore: 複数のアーカイブと表示名を並行して更新できる', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sai-meta-'))
+  try {
+    const store = new MetaStore(join(dir, 'session-meta.json'))
+    const archived_at = '2026-01-01T00:00:00.000Z'
+    await Promise.all([
+      store.update('a', (m) => ({ ...m, name: 'A' })),
+      store.update('a', (m) => ({ ...m, archived_at })),
+      store.update('b', (m) => ({ ...m, archived_at })),
+    ])
+    assert.deepEqual((await store.all()).entries, { a: { name: 'A', archived_at }, b: { archived_at } })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('アーカイブの記録件数は集計期間に合わせて比較し、手動で戻すと消える', () => {
+  const end = '2026-09-02T10:00:00.000Z'
+  const counts = { '2026-09-01': 2, '2026-09-02': 1 }
+  const meta = { archived_at: end, archive_snapshot: { since: '2026-09-01', rows_by_day: counts } }
+  assert.deepEqual(normalizeMeta(meta).meta, meta)
+  assert.equal(isArchivedAt(meta, { end, rows_by_day: { '2026-09-02': 1 } }), true)
+  assert.equal(isArchivedAt(meta, { end, rows_by_day: { ...counts, '2026-08-31': 4 } }), true)
+  assert.equal(isArchivedAt(meta, { end, rows_by_day: { ...counts, '2026-09-01': 3 } }), false)
+  assert.equal(isArchivedAt(meta, { end, rows_by_day: { '2026-09-03': 1 } }), false)
+  assert.deepEqual(mergeMeta(meta, { archived_at: null }).meta, {})
+  assert.equal(isArchivedAt({ archived_at: end }, { end }), true)
 })

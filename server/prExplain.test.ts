@@ -126,6 +126,7 @@ function getWithHost(path: string, headers: Record<string, string>): Promise<num
 
 const post = (path: string, headers: Record<string, string> = {}) => fetch(`${base}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: '{}' })
 const detail = async (n: number) => (await (await fetch(`${base}/api/prs/o/known/${n}`)).json()) as PrDetailResponse
+const metaOf = async (id: string) => ((await (await fetch(`${base}/api/sessions/${encodeURIComponent(id)}/meta`)).json()) as { meta: { name?: string; permission_mode?: string; archived_at?: string } }).meta
 
 async function brief(name: string, html = '<!doctype html><title>作り物</title><p>作り物の解説</p>'): Promise<string> {
   const d = join(tmpRoot, name)
@@ -203,6 +204,8 @@ test('押すと /brief-pr <PR の URL> を新しいセッションで回す。�
   assert.equal(prs.posted, 0, 'GitHub には書かない')
   assert.equal((await post('/api/prs/o/known/7/explain')).status, 409)
   assert.equal((await detail(7)).explain?.state, 'running')
+  // 回している間はアーカイブしない（途中経過・許可が見えるように）
+  assert.equal((await metaOf(id)).archived_at, undefined)
 })
 
 test('回し終えたら返答の file:// から拾って鍵で配る。CSP: sandbox・nosniff・no-store。消えたら gone、head が進んだら古い', async () => {
@@ -214,6 +217,18 @@ test('回し終えたら返答の file:// から拾って鍵で配る。CSP: san
   const shown = (await detail(7)).explain
   assert.equal(shown?.state, 'ready')
   assert.equal(shown?.stale, false)
+  // 結果が決まったら解説のセッションをアーカイブする（名前・許可モードは残す）。開き直しても時刻は変わらない
+  const archived = await metaOf(id)
+  assert.ok(archived.archived_at, 'アーカイブ済み')
+  assert.equal(archived.name, 'PR #7 の解説')
+  assert.equal(archived.permission_mode, 'bypassPermissions')
+  await detail(7)
+  assert.equal((await metaOf(id)).archived_at, archived.archived_at, '冪等')
+  // path が記録済みで未アーカイブのぶん（この仕組みより前の解説）も、開いたときにアーカイブする
+  await fetch(`${base}/api/sessions/${encodeURIComponent(id)}/meta`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived_at: '' }) })
+  assert.equal((await metaOf(id)).archived_at, undefined)
+  await detail(7)
+  assert.ok((await metaOf(id)).archived_at, '記録済みの path でもアーカイブする')
   assert.ok(!JSON.stringify(shown).includes(tmpRoot), 'パスは画面に渡さない')
   const got = await fetch(`${base}/api/pr-explain/${shown?.key}`)
   assert.equal(got.status, 200)
@@ -244,9 +259,14 @@ test('回し終えても HTML が見つからなければ failed。そのセッ�
   const { id } = runner.started.at(-1)!
   runner.busy.delete(id)
   assert.equal((await detail(8)).explain?.state, 'failed')
+  // failed でも結果は決まっているのでアーカイブする（そのセッションで返せば新しい行で自動で戻る）
+  const archivedAt = (await metaOf(id)).archived_at
+  assert.ok(archivedAt, 'failed でもアーカイブ済み')
   // 人がそのセッションで「続けて」と返し、次のターンで HTML ができた
   const path = await brief('brief-pr-later')
   const later: FeedRow = row(new Date(), id.split('@')[0]!, { repo: 'known', cwd: repoDir, project: 'o/known', remote: 'https://github.com/o/known', text: `📄 [brief.html を開く](file://${path})` })
   await appendFile(join(feedDir, `${localDate(new Date().toISOString())}.jsonl`), `${JSON.stringify(later)}\n`)
   assert.equal((await detail(8)).explain?.state, 'ready')
+  // 返したあとは archived_at を書き直さない（新しい行が archived_at を追い越して一覧に戻ったままになる）
+  assert.equal((await metaOf(id)).archived_at, archivedAt)
 })

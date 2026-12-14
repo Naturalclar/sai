@@ -1723,7 +1723,11 @@ export function createApp(
   /**
    * 画面に渡す解説の状態（PR の GET が読むだけ。**ここでは回さない**）。回し終えてまだ HTML を見つけていなければ、
    * そのセッションのターン完了の本文から拾って覚える（見つからなければ `failed`）。**`failed` でも開くたびに読み直す**
-   * （そのセッションで人が「続けて」と返し、次のターンでできることがある。#882 のレビュー）
+   * （そのセッションで人が「続けて」と返し、次のターンでできることがある。#882 のレビュー）。
+   * 結果が決まった（HTML が見つかった・見つからなかった）解説のセッションは、ここでアーカイブする
+   * （解説のたびに新しいセッションが一覧に溜まるのを防ぐ。回している間は途中経過・許可が見えるよう触らない）。
+   * GET の中で書くのは上の `explains.set` と同じ扱いで、既にアーカイブ済みなら書かない（冪等）。
+   * アーカイブ後にそのセッションで人が返せば、新しい行で `end` が `archived_at` を追い越して自動で一覧に戻る
    */
   const explainNow = async (repo: string, number: number, head: string) => {
     const rec = await explains.get(repo, number)
@@ -1739,6 +1743,12 @@ export function createApp(
       const next = path ? { ...rec, path, missing: undefined } : { ...rec, missing: true }
       if (path || !rec.missing) await explains.set(repo, number, next).catch(() => {})
       Object.assign(rec, next)
+    }
+    // 結果が決まっていたらアーカイブする。`path` が前の呼び出しで記録済みのぶん（この仕組みより前の解説）もここで拾う。
+    // 名前・許可モードは残すので、今のメタに重ねる
+    if (!running && (rec.path || rec.missing)) {
+      const meta = await metaStore.get(rec.session)
+      if (!meta?.archived_at) await metaStore.set(rec.session, { ...meta, archived_at: new Date().toISOString() }).catch(() => {})
     }
     const root = await realpath(explainTmp).catch(() => '')
     const exists = !!rec.path && !!root && (await briefHtmlOk(rec.path, root))

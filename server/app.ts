@@ -1398,8 +1398,7 @@ export function createApp(
   /**
    * 集計済みのセッションにメタ（表示名・アーカイブ）とアイコン画像の URL を載せる。store のキャッシュ配列は触らず新しい配列を返す。
    * rev にメタファイルとアイコンの状態も混ぜるので、名前を付けた・画像を差し替えた・アーカイブしただけでも画面のポーリングが拾う。
-   * アーカイブ済みかは `archived_at >= end` で決める（集計 aggregate.ts は JSONL だけから作る、を守る）。
-   * アーカイブ後に行が増えると end が archived_at を追い越すので、メタを書き換えずに自動で戻る
+   * アーカイブ後の記録は共有の isArchivedAt で判定する。
    */
   /**
    * 同じ名前のセッションの添え字（#572）。LABEL_START_DAYS の窓の集計（行が変わったときだけ組み直される）と表示名から決め、
@@ -1469,7 +1468,7 @@ export function createApp(
         const out: SessionSummary = { ...s, terminal: await terminalOf(s, { soft: true }) }
         if (m) {
           out.meta = m
-          if (isArchivedAt(m, s.end)) out.archived = true
+          if (isArchivedAt(m, s)) out.archived = true
         }
         if (icon) out.icon = iconUrl(s.id, icon.version)
         const n = unread.get(s.id)

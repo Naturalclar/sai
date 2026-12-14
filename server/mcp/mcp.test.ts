@@ -581,6 +581,13 @@ test('/mcp: 完了した解説を ID で片付ける。履歴と名前は残り�
   assert.doesNotMatch(list.text, /brief-a@r/)
   assert.match(list.text, /brief-b@r/)
   assert.match((await call('sai_session', args)).text, /解説 A/)
+  // 記録側の時計が遅れ、元のターンと同じ秒の返信がアーカイブ後に届く。
+  const sameSecond = { ...target, text: '同じ秒に届いた返信' }
+  await appendFile(feedFile, JSON.stringify(sameSecond) + '\n')
+  assert.match((await call('sai_sessions', {})).text, /brief-a@r/)
+  assert.match(await (await fetch(`${base}/api/feed`)).text(), /同じ秒に届いた返信/)
+  assert.equal((await call('sai_archive', args, archiver)).isError, undefined)
+  assert.doesNotMatch((await call('sai_sessions', {})).text, /brief-a@r/)
   await appendFile(feedFile, JSON.stringify(row(new Date(Date.parse(first.meta.archived_at) + 1000), 'brief-a', { repo: 'r', text: '追加の返答' })) + '\n')
   assert.match((await call('sai_sessions', {})).text, /brief-a@r/)
 })

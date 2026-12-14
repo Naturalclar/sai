@@ -198,6 +198,8 @@ export interface SessionSummary {
   /** 最初の行の日付（Asia/Tokyo） */
   date: string
   dates: string[]
+  /** 表示期間が違っても比較できるよう、セッションの記録を日ごとに数える。 */
+  rows_by_day?: Record<string, number>
   agent: Agent
   agents: Agent[]
   /** 途中で変わったら最後の値。全部は repos に。bare clone の worktree では worktree 名（表示と絞り込みは project を使う） */
@@ -319,8 +321,7 @@ export interface SessionSummary {
    */
   icon?: string
   /**
-   * アーカイブ済みか。サーバが応答時に `meta.archived_at >= end` で決める（アーカイブ後に行が増えると
-   * end が追い越すので、メタを書き換えずに自動で戻る）。一覧・フィードの既定では出ない。false なら省略
+   * アーカイブ済みか。アーカイブ時の件数（旧形式は時刻）と現在の記録を比べて決める。一覧・フィードの既定では出ない。false なら省略
    */
   archived?: boolean
   /**
@@ -390,8 +391,10 @@ export interface StartDraftActionResponse {
 export interface SessionMeta {
   /** 表示名。一覧とチャット見出しで title の代わりに出し、チャットのバブルの発言者名にもなる */
   name?: string
-  /** アーカイブした時刻（ISO）。これより新しい行が届いていなければアーカイブ済み */
+  /** アーカイブした時刻（ISO）。件数の印が無い場合は最後の行の時刻と比較する */
   archived_at?: string
+  /** MCP で片付けた時点の集計期間の初日と、その期間で見えていた日ごとの行数。 */
+  archive_snapshot?: { since: string; rows_by_day: Record<string, number> }
   /**
    * SAI からの返信で使うモデル（`opus` のような別名か `claude-opus-5` のようなモデル名）。無ければ CLI の既定。
    * 返信の `claude -p --resume` には `--model`、Codex app-serverには `turn/start.model` として渡す。

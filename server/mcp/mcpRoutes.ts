@@ -41,6 +41,7 @@ import { AGENT_POLL_MS, QUEUE_DAYS } from '../appContext.ts'
 import type { AppContext } from '../appContext.ts'
 import type { Identity } from '../auth.ts'
 import { selfHost } from '../host.ts'
+import { recentDates } from '../rows/aggregate.ts'
 import { mcpAccess, normalizeOrigin, unattendedListed } from './access.ts'
 import type { McpAccess } from './access.ts'
 import { handleRpc, protocolVersionOk, textResult } from './protocol.ts'
@@ -182,13 +183,16 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
       inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'アーカイブするセッションの完全な id' } }, required: ['id'] },
       run: async (args) => {
         const id = mcpStr(args.id)
-        const requestedAt = Date.now()
+        const requestedAt = new Date()
         const { sessions } = await store.sessions(QUEUE_DAYS)
         const target = sessions.find((s) => s.id === id)
-        if (!target) return textResult('そのセッションは見つかりません（sai_sessions の id を渡してください）', true)
-        // 対象を確認したあとに新しい行が来たら、自動で一覧に戻るようにする。
-        const archivedAt = new Date(Math.max(requestedAt, Date.parse(target.end))).toISOString()
-        await ctx.metaStore.update(id, (meta) => isArchivedAt(meta, target.end) ? meta : { ...meta, archived_at: archivedAt })
+        if (!target?.rows_by_day) return textResult('そのセッションは見つかりません（sai_sessions の id を渡してください）', true)
+        const snapshot = { since: recentDates(QUEUE_DAYS, requestedAt).at(-1)!, rows_by_day: target.rows_by_day }
+        await ctx.metaStore.update(id, (meta) => {
+          const archived = isArchivedAt(meta, target)
+          if (archived && meta.archive_snapshot) return meta
+          return { ...meta, archived_at: archived ? meta.archived_at : requestedAt.toISOString(), archive_snapshot: snapshot }
+        })
         return textResult(`アーカイブしました: ${id}`)
       },
     },

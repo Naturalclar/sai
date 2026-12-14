@@ -120,6 +120,11 @@ export function aggregate(rows: FeedRow[]): SessionSummary[] {
     const agents = orderedUnique(items.map((r) => (r.agent ?? 'unknown') as Agent))
     const sources = orderedUnique(items.map((r) => (r.session_source ?? '') as SessionSource))
 
+    const rowsByDay: Record<string, number> = {}
+    for (const item of items) {
+      const day = localDate(item.ts)
+      rowsByDay[day] = (rowsByDay[day] ?? 0) + 1
+    }
     const titleFull = sessionTitle(items)
     // ターンはターン完了の行だけ。待ち（PermissionRequest など）と再開（UserPromptSubmit）は数えないし、最後の発言にもしない
     const turnRows = items.filter((r) => eventKind(r.event, r.text) === 'turn')
@@ -162,7 +167,8 @@ export function aggregate(rows: FeedRow[]): SessionSummary[] {
       start: first.ts,
       end: last.ts,
       date: localDate(first.ts),
-      dates: orderedUnique(items.map((r) => localDate(r.ts))),
+      dates: Object.keys(rowsByDay),
+      rows_by_day: rowsByDay,
       // 1 つだけ出す値は「値のある一番新しい行」のもの（#283）。`agents` / `branches` などの一覧は出てきた順のまま
       agent: (latestValue(items, (r) => r.agent) || 'unknown') as Agent,
       agents,

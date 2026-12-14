@@ -170,7 +170,7 @@ export function sessionsOf(rows: FeedRow[], meta: MetaMap = {}): SessionSummary[
   return aggregate(rows).map((s) => {
     const m = meta[s.id]
     if (!m) return s
-    return { ...s, meta: m, ...(isArchivedAt(m, s.end) ? { archived: true } : {}) }
+    return { ...s, meta: m, ...(isArchivedAt(m, s) ? { archived: true } : {}) }
   })
 }
 

@@ -11,7 +11,7 @@ import { startRefusal } from '../../shared/holding.ts'
 import { FakeWorkGit } from '../git/workStateFake.ts'
 import { AGENT_TEXT_MAX_CHARS, AGENT_TURN_MAX_BUDGET_USD, deliveredFromTailnet } from '../../shared/agentMessages.ts'
 import { DEFAULT_PORT } from '../../shared/port.ts'
-import type { Replying, SessionMetaResponse } from '../../shared/types.ts'
+import type { FeedResponse, Replying, SessionMetaResponse } from '../../shared/types.ts'
 import { createApp } from '../app.ts'
 import { Approvals } from '../approvals/approvals.ts'
 import { Authenticator } from '../auth.ts'
@@ -590,4 +590,26 @@ test('/mcp: 完了した解説を ID で片付ける。履歴と名前は残り�
   assert.doesNotMatch((await call('sai_sessions', {})).text, /brief-a@r/)
   await appendFile(feedFile, JSON.stringify(row(new Date(Date.parse(first.meta.archived_at) + 1000), 'brief-a', { repo: 'r', text: '追加の返答' })) + '\n')
   assert.match((await call('sai_sessions', {})).text, /brief-a@r/)
+})
+
+test('/mcp: 表示期間外の日に同期された返信で、今日のフィードにもセッションが戻る', async () => {
+  const args = { id: 'delayed@r' }
+  const archiver = { 'X-Forwarded-For': '100.64.0.6' }
+  const earlier = minutesAgo(6 * 24 * 60)
+  const path = join(dir, localDate(earlier.toISOString()) + '.remote.jsonl')
+  const old = row(earlier, 'delayed', { repo: 'r', text: '過去の返信' })
+  const today = row(now, 'delayed', { repo: 'r', text: '今日のセッション' })
+  await writeFile(path, JSON.stringify(old) + '\n')
+  await appendFile(feedFile, JSON.stringify(today) + '\n')
+  assert.equal((await call('sai_archive', args, archiver)).isError, undefined)
+  const feed = async () => (await fetch(base + '/api/feed?days=1')).json() as Promise<FeedResponse>
+  const hiddenFeed = await feed()
+  assert.ok(!hiddenFeed.rows.some((r) => r.session === 'delayed'))
+  await appendFile(path, JSON.stringify({ ...old, text: '遅れて届いた返信' }) + '\n')
+  const restoredFeed = await feed()
+  assert.notEqual(restoredFeed.rev, hiddenFeed.rev)
+  assert.ok(restoredFeed.rows.some((r) => r.session === 'delayed'))
+  assert.match((await call('sai_sessions', {})).text, /delayed@r/)
+  assert.equal((await call('sai_archive', args, archiver)).isError, undefined)
+  assert.ok(!(await feed()).rows.some((r) => r.session === 'delayed'))
 })

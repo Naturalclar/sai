@@ -132,7 +132,7 @@ import { DIGEST_NOTE_MAX, isDigestFeedbackReason, isDigestUsageReason } from '..
 import type { DigestFeedbackRequest, DigestFeedbackResponse } from '../shared/digestFeedback.ts'
 import { isDigestModel, isDigestProvider } from '../shared/digestSettings.ts'
 import type { Digester, Summarizer, SummarizerFactory } from './digest/digest.ts'
-import { META_FILE, MetaStore } from './meta/meta.ts'
+import { archiveEvidence, META_FILE, MetaStore } from './meta/meta.ts'
 import { collectPermissions } from './approvals/permissions.ts'
 import { isReplyPermissionMode, REPLY_MODES, replyModeOf } from '../shared/permissions.ts'
 import { compareUrl, parseUnifiedDiff } from '../shared/diff.ts'
@@ -1460,6 +1460,7 @@ export function createApp(
         if (d) live.set(id, d)
       }
     }
+    const evidence = await archiveEvidence(store, sessions, meta.entries)
     const built = await Promise.all(sessions.map(async (s) => {
         const m = meta.entries[s.id]
         const icon = icons.entries.get(iconKey(s.id))
@@ -1468,7 +1469,7 @@ export function createApp(
         const out: SessionSummary = { ...s, terminal: await terminalOf(s, { soft: true }) }
         if (m) {
           out.meta = m
-          if (isArchivedAt(m, s)) out.archived = true
+          if (isArchivedAt(m, (m.archive_snapshot && evidence.byId.get(s.id)) || s)) out.archived = true
         }
         if (icon) out.icon = iconUrl(s.id, icon.version)
         const n = unread.get(s.id)
@@ -1582,7 +1583,7 @@ export function createApp(
         unset.push(`${id}:${number}:${blocked ? 1 : 0}`)
       }
     }
-    return { rev: `${rev}-${meta.rev}-${icons.rev}-${reads.rev}-${[...live].map(([id, d]) => `${id}:${d.at}`).join(',')}-${built.filter((b) => b.start_draft).map((b) => `${b.id}:${b.start_draft!.at}`).join(',')}-${missing.join(',')}-${unset.join(',')}-${shown.key}`, sessions: built }
+    return { rev: `${rev}-${meta.rev}-${icons.rev}-${reads.rev}-${[...live].map(([id, d]) => `${id}:${d.at}`).join(',')}-${built.filter((b) => b.start_draft).map((b) => `${b.id}:${b.start_draft!.at}`).join(',')}-${missing.join(',')}-${unset.join(',')}-${shown.key}-${evidence.rev}`, sessions: built }
   }
 
   /**
@@ -2592,7 +2593,7 @@ export function createApp(
     const failed = await spawnNewClaude(req, id, session, cwd, text, meta)
     if (failed) return refuse(500, failed)
     // 前のセッションに「→ 続き」を書く（#442）。アーカイブはしない（人が決める）
-    if (handoff) await metaStore.update(from.id, (meta) => ({ ...meta, continued_to: id, continued_at: handoffTs }))
+    if (handoff) await metaStore.update(from.id, (current) => ({ ...current, continued_to: id, continued_at: handoffTs }))
     // 人が始めたターン（メッセージの連鎖ではない。#311）
     agents.launched(id, undefined)
     const payload: NewSessionResponse = { accepted: true, id, agent: 'claude', session, cwd, via: 'process' }

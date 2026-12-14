@@ -41,6 +41,7 @@ import { AGENT_POLL_MS, QUEUE_DAYS } from '../appContext.ts'
 import type { AppContext } from '../appContext.ts'
 import type { Identity } from '../auth.ts'
 import { selfHost } from '../host.ts'
+import { archiveEvidence } from '../meta/meta.ts'
 import { recentDates } from '../rows/aggregate.ts'
 import { mcpAccess, normalizeOrigin, unattendedListed } from './access.ts'
 import type { McpAccess } from './access.ts'
@@ -188,8 +189,10 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
         const target = sessions.find((s) => s.id === id)
         if (!target?.rows_by_day) return textResult('そのセッションは見つかりません（sai_sessions の id を渡してください）', true)
         const snapshot = { since: recentDates(QUEUE_DAYS, requestedAt).at(-1)!, rows_by_day: target.rows_by_day }
+        const previous = await ctx.metaStore.get(id)
+        const evidence = previous?.archive_snapshot && await archiveEvidence(store, [target], { [id]: previous })
         await ctx.metaStore.update(id, (meta) => {
-          const archived = isArchivedAt(meta, target)
+          const archived = isArchivedAt(meta, (meta.archive_snapshot && evidence?.byId.get(id)) || target)
           if (archived && meta.archive_snapshot) return meta
           return { ...meta, archived_at: archived ? meta.archived_at : requestedAt.toISOString(), archive_snapshot: snapshot }
         })

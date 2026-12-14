@@ -71,7 +71,7 @@ export function parseRows(text: string): FeedRow[] {
 
 export class FeedStore {
   private files = new Map<string, CachedFile>()
-  private sessionsCache = new Map<number, { key: string; rev: string; sessions: SessionSummary[] }>()
+  private sessionsCache = new Map<number | string, { key: string; rev: string; sessions: SessionSummary[] }>()
   /** 日付の組 → 最後に組んだ行（#765 のレビュー。署名が同じ間は、ファイルごとの行を繋ぎ直して並べ直さない） */
   private rowsCache = new Map<string, Read>()
   /** いま読んでいる途中のもの（#765）。同じ鍵で同時に来た呼び出しは、この 1 つを待つ */
@@ -171,12 +171,11 @@ export class FeedStore {
    * 行を読むと、読みかけの古い読み（別の要求のもの）に相乗りして、古い行の集計を新しい署名で覚えてしまう
    * （その後ファイルが変わるまで、rev は新しいのに中身は古いまま）
    */
-  private load(dates: readonly string[]): Promise<Read> {
-    return this.share(`read:${dates.join(',')}`, () => this.readRowsOn(dates))
+  private load(dates: readonly string[], cacheKey = dates.join(',')): Promise<Read> {
+    return this.share(`read:${dates.join(',')}`, () => this.readRowsOn(dates, cacheKey))
   }
 
-  private async readRowsOn(dates: readonly string[]): Promise<Read> {
-    const key = dates.join(',')
+  private async readRowsOn(dates: readonly string[], key: string): Promise<Read> {
     const signature: Signature = []
     const parts: FeedRow[][] = []
     for (const name of await this.names(dates)) {
@@ -199,16 +198,29 @@ export class FeedStore {
 
   /** セッション一覧。days ごとに最新の1つだけキャッシュする。同時に来たぶんは 1 回の集計を待つ（#765） */
   sessions(days: number): Promise<{ rev: string; sessions: SessionSummary[] }> {
-    return this.share(`sessions:${days}`, () => this.readSessions(days))
+    return this.share(`sessions:${days}`, () => this.readSessions(days, recentDates(days)))
   }
 
-  private async readSessions(days: number): Promise<{ rev: string; sessions: SessionSummary[] }> {
-    const read = await this.load(recentDates(days))
-    const cached = this.sessionsCache.get(days)
+  /** アーカイブの比較範囲は表示日数から独立させる。実在する日付ファイルだけを集める。 */
+  sessionsSince(since: string): Promise<{ rev: string; sessions: SessionSummary[] }> {
+    return this.share('archive:' + since, async () => {
+      const names = await readdir(this.directory)
+      const dates = new Set<string>()
+      for (const name of names) {
+        const day = FEED_FILE_RE.exec(name)?.[1]
+        if (day && day >= since) dates.add(day)
+      }
+      return this.readSessions('archive', [...dates].sort().reverse())
+    })
+  }
+
+  private async readSessions(key: number | string, dates: string[]): Promise<{ rev: string; sessions: SessionSummary[] }> {
+    const read = await this.load(dates, key === 'archive' ? 'archive' : dates.join(','))
+    const cached = this.sessionsCache.get(key)
     if (cached && cached.key === read.key) return { rev: cached.rev, sessions: cached.sessions }
     const sessions = aggregate(read.rows)
     const entry = { key: read.key, rev: read.rev, sessions }
-    this.sessionsCache.set(days, entry)
+    this.sessionsCache.set(key, entry)
     return { rev: entry.rev, sessions }
   }
 }

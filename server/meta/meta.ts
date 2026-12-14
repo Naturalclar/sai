@@ -3,11 +3,24 @@
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { isEmptyMeta, normalizeMeta } from '../../shared/meta.ts'
-import type { SessionMeta } from '../../shared/types.ts'
+import type { FeedStore } from '../rows/store.ts'
+import type { SessionMeta, SessionSummary } from '../../shared/types.ts'
 
 export const META_FILE = 'session-meta.json'
 
 export type MetaMap = Record<string, SessionMeta>
+
+/** 一覧とフィードの表示期間が違っても、復帰の判定には同じ範囲の記録を使う。 */
+export async function archiveEvidence(store: FeedStore, shown: SessionSummary[], meta: MetaMap): Promise<{ byId: Map<string, SessionSummary>; rev: string }> {
+  let since = ''
+  for (const session of shown) {
+    const start = meta[session.id]?.archive_snapshot?.since
+    if (start && (!since || start < since)) since = start
+  }
+  if (!since) return { byId: new Map(), rev: '' }
+  const { sessions, rev } = await store.sessionsSince(since)
+  return { byId: new Map(sessions.map((session) => [session.id, session])), rev }
+}
 
 interface Cached {
   mtimeMs: number

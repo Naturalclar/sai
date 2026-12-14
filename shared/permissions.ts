@@ -109,7 +109,7 @@ export function defaultModeHint(byDefault: string | undefined): string {
 
 /**
  * ルールの一覧に関係なく通ってしまうモードか（`auto` / `bypassPermissions`）。画面で目立たせ、
- * **人が見ていない所から動かす口（tailnet の MCP から送る・ループを組む）はこれで断る**（#691。判定はこの 1 つ。
+ * **人が見ていない所から動かす口（ループを組む。tailnet の MCP から送るのは modeRefusesMcpSend() を通す。#922）はこれで断る**（#691。判定はこの 1 つ。
  * `bypassPermissions` を直に比べない）
  */
 export function modeSkipsRules(mode: string): boolean {
@@ -119,10 +119,19 @@ export function modeSkipsRules(mode: string): boolean {
 /**
  * 新しいセッションの案（`sai_start`）を置かせないモード（#896）。**断るのは素通し（`bypassPermissions`）だけ**で、Auto mode からは置ける。
  * 案は置くだけで git もプロセスも起こさず、始まるのは人が中身を見て押したとき（始まるモードも人が画面で選ぶ）なので、
- * 人が見ていない所から動かす口（`/mcp` の送信・ループ・待ち）の modeSkipsRules() とは分ける（あちらの線は変えない）
+ * 人が見ていない所から動かす口（ループ・待ちの modeSkipsRules()、`/mcp` の送信の modeRefusesMcpSend()）とは分ける（あちらの線は変えない）
  */
 export function modeRefusesStartDraft(mode: string): boolean {
   return mode === 'bypassPermissions'
+}
+
+/**
+ * tailnet の `/mcp` の `sai_send` で、このモードの相手に送らないか（#922）。ルールに関係なく通るモード（modeSkipsRules()。
+ * Auto mode と素通し）の相手には、呼び出し元の capability の `unattended_projects` に相手のリポジトリが書いてあるとき
+ * （`listed`）だけ送る。ループ・待ちの modeSkipsRules() と `sai_start` の modeRefusesStartDraft() の線は変えない
+ */
+export function modeRefusesMcpSend(mode: string, listed: boolean): boolean {
+  return modeSkipsRules(mode) && !listed
 }
 
 /**

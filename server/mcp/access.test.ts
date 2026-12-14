@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { MCP_CAP, mcpAccess, normalizeOrigin, parseMcpCaps } from './access.ts'
+import { MCP_CAP, mcpAccess, normalizeOrigin, normalizeProject, parseMcpCaps, unattendedListed } from './access.ts'
 
 const sorted = (s: ReadonlySet<string>) => [...s].sort()
 
@@ -36,4 +36,19 @@ test('normalizeOrigin', () => {
   assert.equal(normalizeOrigin('HTTPS://X.example:8443/'), 'https://x.example:8443')
   assert.equal(normalizeOrigin('https://x.example/p'), '')
   assert.equal(normalizeOrigin('null'), '')
+})
+
+test('unattended_projects（#922）: owner/repo の形だけを小文字で集める。書いていなければ空で、ループバックにも付かない', () => {
+  const got = parseMcpCaps({ [MCP_CAP]: [{ tools: ['send'], unattended_projects: ['O/R', ' o/x ', '*', 'o/*', 'owner', 'a/b/c', 1, null] }, { unattended_projects: 'o/y' }] })
+  assert.deepEqual(sorted(got.unattendedProjects), ['o/r', 'o/x'], '`*` のような書き方では全部を開けない')
+  assert.equal(mcpAccess({ kind: 'local' }).unattendedProjects.size, 0)
+  assert.equal(mcpAccess({ kind: 'tailnet', login: 'me@example.com', caps: {} }).unattendedProjects.size, 0)
+  const orch = mcpAccess({ kind: 'tailnet', login: 'me@example.com', caps: { [MCP_CAP]: [{ tools: ['send'], unattended_projects: ['Owner/Repo'] }] } })
+  assert.equal(unattendedListed(orch, 'owner/repo'), true)
+  assert.equal(unattendedListed(orch, 'OWNER/REPO'), true)
+  assert.equal(unattendedListed(orch, 'owner/other'), false)
+  assert.equal(unattendedListed(orch, ''), false)
+  assert.equal(unattendedListed(orch, undefined), false)
+  assert.equal(normalizeProject('a/b'), 'a/b')
+  assert.equal(normalizeProject('a b/c'), '')
 })

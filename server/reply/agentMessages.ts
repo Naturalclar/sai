@@ -99,6 +99,11 @@ export interface AgentMessage {
   after_at?: string
   /** 頼んだ件が閉じた・マージされたことまで添えた（#827）。付いていれば「閉じました」は二度添えない */
   after_done?: true
+  /**
+   * 送った時点の相手の、ルールに関係なく通るモード（`auto` / `bypassPermissions`。#922）。tailnet の `/mcp` から
+   * capability の `unattended_projects` で開けた相手に送ったときだけ付く（あとで相手のモードを変えても書き換えない）
+   */
+  target_mode?: string
 }
 
 /**

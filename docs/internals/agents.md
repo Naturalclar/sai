@@ -23,7 +23,7 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 - **既定は同じ `project` の中だけ。** 人が自分のメニューで許した組（`settings.json` の `send_across: [{ from, to }]`）だけ、`from` のリポジトリのセッションが `to` のリポジトリのセッションへ送れる。判定は `shared/sendAcross.ts` の `mayCross()` の 1 つ。
 - **組は向きつき**（A → B を許しても B → A は送れない）。一括で許す口（「全部」）は無い。**双方向にするなら変えるのは `mayCross()` だけ**（逆向きの組も通す 1 行）。組の数は `SEND_ACROSS_MAX`（30）まで。
 - 変える口は `PUT /api/settings` の `send_across_add` / `send_across_remove`（**同一オリジンのみ**。**1 つずつ足す・外す**。丸ごと置き換える形は受けない＝古い写しを持ったタブが、別の端末で外した組を戻さない）。`addPair()` が、**記録で知っているリポジトリ**（`knownProjects()` = `sessionsWithMeta()` の `project`。送信の判定と同じ一覧。読めなければ空）の名前だけを通し、書き方をそれに揃える。**いま持っている組は検査し直さない**（片方が記録の窓から出た古い組があっても、ほかの組を足す・外すのを止めない）。`removePair()` は名前が記録に無くても外せる。組を外したら `cancelCrossQueued()` が、相手の預かり（#305）に並んでいたその向きのメッセージを取り消す（相手でもう回っているターンは止めない）。エージェント用の口（`/api/agent/*`）と MCP の道具には、組を変える道が無い。`GET /api/settings` は `send_across` と、選べる名前 `send_across_projects` を返す。画面は `SendAcrossControls`（名前は打たせず、2 つの select から選ぶ）。
-- `agentTargets(sessions, from, host, across)` が、同じ `project` の相手の後ろに、組の先の `project` の相手を並べる。**またいだ先が素通し（Bypass / Auto）でも送れる**（同じリポジトリの中の `sai_send` と同じ扱い。tailnet の `/mcp` が素通しに送らない線は変えていない）。別のマシン・合成 ID・エージェント不明・アーカイブ済みは今までどおり落ちる。
+- `agentTargets(sessions, from, host, across)` が、同じ `project` の相手の後ろに、組の先の `project` の相手を並べる。**またいだ先が素通し（Bypass / Auto）でも送れる**（同じリポジトリの中の `sai_send` と同じ扱い。tailnet の `/mcp` が許可を聞かないモードに送るのは `unattended_projects` に書いたときだけ、の線は変えていない）。別のマシン・合成 ID・エージェント不明・アーカイブ済みは今までどおり落ちる。
 - `sai_sessions`（SAI が渡す口）は、別のリポジトリの相手を `acrossEntry()` で出す: **呼び名・エージェント・空いているか、まで**（`across: true`。呼び名は `acrossLabel()` = 人が付けた表示名、無ければ `#<worktree 名>`。`sessionLabel()` のように題名（相手のリポジトリの人の入力の 1 行目）には落とさない。`branch`・`last_text` は空、`context_tokens` は 0、`overlap` は空、`holding` は `free` だけ）。PR は引かず（`holdingsOf()` の `prs: false`）、変わっているファイルも読まない。道具の出力は「別のリポジトリ（送れる。…）:」（`ACROSS_HEADING`）の見出しの下に `- <id>「呼び名」<project> <agent>（処理中）（空き）`。
 - 宛先を名前で引くとき（#625）は、同じ `project` と組の先の `project` をまとめて `resolveTarget()` に渡す。**別のリポジトリの相手は、id か人が付けた表示名でだけ当たる**（`acrossNames()`。worktree 名・題名では当てない。`main` のような名前はどのリポジトリにもある）。リポジトリをまたいで同じ名前があれば当てず、`targetRefusal()` が送り元と違うリポジトリの候補に `（<project>）` を添えて選び直させる。**名前で別のリポジトリの相手に決まっても、送り元のリポジトリに同じ名前のセッションが居れば（アーカイブ済みでも）送らない**（人が指していたのがそちらかもしれない）。
 - 別のリポジトリの相手の読み直す量は、送信の応答（`context_tokens` は 0）にも断りの文にも出さない（`requestRefusal()` の `hidden`）。予算には数えるが、エージェントに返す `read_tokens` からは引く（別のリポジトリだったかは**送ったときに決めて** `AgentMessage.far` / `HeldSend.far` に覚える。`record()` が見せない分を別に数え、`hiddenInTurn()` で引く。そのターンに送った分・預かっている分に見せない分があれば、断りの文の「これまで…」も出さない）。人の画面（`agent.read_tokens`）は実際の量のまま。送れたか預かりになったか（予算に収まったか）からおおよその大きさが分かるのは残る。
@@ -180,7 +180,7 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 
 ### 記録
 
-- `agent-messages.json`（`AGENT_MESSAGES_FILE`）に書き、立て直しても残る（#440）。中身は送った記録・止めたこと・1 ターンの回数と量・連鎖の印。
+- `agent-messages.json`（`AGENT_MESSAGES_FILE`）に書き、立て直しても残る（#440）。中身は送った記録・止めたこと・1 ターンの回数と量・連鎖の印。tailnet から許可を聞かないモードの相手に送った記録には、送った時点のモード（`target_mode`。#922）も残る。
 
 ### 人が止める（#311）
 
@@ -213,7 +213,7 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 ### 新しいセッションの案を置く（`sai_start`。#892 の段階 1）
 
 - ツールは `approve-mcp.ts` の `AGENT_TOOLS` の `sai_start`（名前は `shared/startDraft.ts` の `START_TOOL`）→ `POST /api/agent/start`（`server/reply/startRoutes.ts` の `agentStart()`）。送るのは送り元・名前・エージェント・最初の指示だけ。
-- 置き手は `agentFrom()`（SAI が起こしていま回しているターン）。断るのは、送信を止めたセッション（`agents.isStopped()`）・待ちで起きたターン（`isWaitPrompt()`）・別のセッションのメッセージで回っているターン（`agents.refusal()` を回数の上限なしで）・ループの周（`loops.get(id).turn`）・素通しのモード（3 つを見る: いまのメタ（`replyModeOf()`。既定のモードは Claude にだけ当てる）・いま回っているターンを起こしたときのモード（`run.snapshot()[id].permission_mode`）・`SAI_CLAUDE_ARGS`（`skipModeInArgs(args, modeRefusesStartDraft)`）。どれかが `modeRefusesStartDraft()`（`bypassPermissions` だけ）なら断る。Auto mode は通す。`/mcp`・ループ・待ちの `modeSkipsRules()` とは分けてある。#896）・cwd の無い行・worktree を作る口（`addWorktreeTo`）の無い SAI。引数は `startDraftOf()`（`worktreeNameRefusal()`・`START_AGENTS`・`AGENT_TEXT_MAX_CHARS`）。
+- 置き手は `agentFrom()`（SAI が起こしていま回しているターン）。断るのは、送信を止めたセッション（`agents.isStopped()`）・待ちで起きたターン（`isWaitPrompt()`）・別のセッションのメッセージで回っているターン（`agents.refusal()` を回数の上限なしで）・ループの周（`loops.get(id).turn`）・素通しのモード（3 つを見る: いまのメタ（`replyModeOf()`。既定のモードは Claude にだけ当てる）・いま回っているターンを起こしたときのモード（`run.snapshot()[id].permission_mode`）・`SAI_CLAUDE_ARGS`（`skipModeInArgs(args, modeRefusesStartDraft)`）。どれかが `modeRefusesStartDraft()`（`bypassPermissions` だけ）なら断る。Auto mode は通す。ループ・待ちの `modeSkipsRules()`、`/mcp` の送信の `modeRefusesMcpSend()` とは分けてある。#896）・cwd の無い行・worktree を作る口（`addWorktreeTo`）の無い SAI。引数は `startDraftOf()`（`worktreeNameRefusal()`・`START_AGENTS`・`AGENT_TEXT_MAX_CHARS`）。
 - **置くだけ**: `StartDraftStore`（`server/reply/startDrafts.ts`。`~/.agent-feed/start-drafts.json`、置いたセッションの ID ごとに 1 つ、24 時間と 200 件で捨てる）に書き、`reply.log` に長さだけ残す。git もプロセスも起こさない。
 - 置き場とリポジトリは受けない。押したときに `POST /api/workspaces` がそのセッションの行の cwd から組むので、ほかのリポジトリ（`mayCross()` の組の先も）には作れない。同じ名前があるかは置くときには見ない（押したときに 409）。
 - 一覧（`sessionsWithMeta()`）が `liveStartDraft()` を通ったものを `SessionSummary.start_draft` に載せ、`id:at` を rev に混ぜる。要対応は `todoItems()` の `start`（数えるぶんに入る）。
@@ -231,7 +231,7 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 
 ### 誰に何を許すか
 
-- tailnet の ACL（grants）で決める。`server/mcp/access.ts` の `mcpAccess()` が `tailscale whois` の最上段の `CapMap` にある `MCP_CAP`（`github.com/naturalclar/sai/cap/mcp`）の `tools` / `origins` を読む。Serve の `Tailscale-App-Capabilities` ヘッダは見ない（identity と同じく whois で引き直した値だけ）。
+- tailnet の ACL（grants）で決める。`server/mcp/access.ts` の `mcpAccess()` が `tailscale whois` の最上段の `CapMap` にある `MCP_CAP`（`github.com/naturalclar/sai/cap/mcp`）の `tools` / `origins` / `unattended_projects`（#922）を読む。`unattended_projects` は `normalizeProject()` で `owner/repo` の形だけを小文字にして `McpAccess.unattendedProjects` に集める（ループバックと capability の無いユーザーは空）。Serve の `Tailscale-App-Capabilities` ヘッダは見ない（identity と同じく whois で引き直した値だけ）。
 - ループバックと tailnet のユーザーは `read` と `draft` が既定、`send` は capability、タグ付きの端末は capability だけ（無ければ 403）。
 - `Origin` は無ければ（CLI）通し、あれば capability の `origins` に書いたものだけ。CORS もそれにだけ返す。
 
@@ -240,7 +240,10 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 - #310 の口に乗せる: 見出しは `deliveredFromTailnet()`（`isDeliveryOf()` / `replyOf()` がそのまま返答を探せる形）、`launch()` に `queue: true` と `origin`（受け取ったターンから先へ送らせない）、返答は `agentResult()`。
 - 回数は `server/mcp/sendLimit.ts` の `McpSendLimiter`（呼んだ人ごとに 10 分 5 回。`mcp-sends.json` に残る）。
 - 使用量の枠（`usageRefusal()`）と読み直させる量の予算（`budgetRefusal()`）は #311 の口と同じものを見る。予算の「1 ターン」の代わりは `McpSendLimiter.windowKey()`（10 分の区切り）で、`AgentMessages.record()` / `readInTurn()` にその鍵で載せる。
-- 許可を聞かないモード（`bypassPermissions` / `auto`。判定は `modeSkipsRules()`）のセッションには送らない（`mcpSendRefusal()`。断りの文にモードの名前を出す）。
+- 許可を聞かないモード（`bypassPermissions` / `auto`）のセッションには、呼び出し元の `unattended_projects` に相手の `project` があるときだけ送る（#922。`mcpSendRefusal(s, byDefault, access)` が `modeRefusesMcpSend(mode, unattendedListed(access, s.project))` で断る。断りの文にモードの名前を出す）。ループ・待ちの `modeSkipsRules()` と `sai_start` の `modeRefusesStartDraft()` の線は変えていない。
+  - モードは `unattendedModeOf()` が `sai_start`（#896）と同じ 3 か所で見る: いまのメタ（`replyModeOf()`。既定のモードは Claude にだけ当てる）・いま回っているターンを起こしたときのモード（`run.snapshot()[id].permission_mode`）・`SAI_CLAUDE_ARGS`（`skipModeInArgs()`。Claude だけ）。
+  - 送れたら `AgentMessage.target_mode` に送った時点のモードを残し（許可を聞かないモードのときだけ）、`reply.log` の行と `sai_send` の返事にも出す。
+  - `sai_sessions` の「送れない」と `mcpHoldingsOf()` の空きは、呼び出し元の `access` で `mcpSendRefusal()` を引く（呼び出し元ごとに変わる）。送れる相手が許可を聞かないモードなら「（許可を聞かないモード: …）」を付ける。
 - 起こすターンには #311 の口と同じ費用の上限（`AGENT_TURN_MAX_BUDGET_USD`。#388）が付く（`origin` があるので）。
 - `sai_wait` は最大 120 秒で返し、まだならもう一度呼ばせる。
 - 返答を引く行は `rowsNow()`（#614。ターン完了の行が落ちた・本文が空だったターンは、transcript から補った行が返答になる。→ [progress.md](progress.md#落ちた返答を-transcript-から補う614)）。

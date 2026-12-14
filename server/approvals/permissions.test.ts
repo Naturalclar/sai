@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { argsRules, collectPermissions, guardRules, otherManagedSettings, MAX_SETTINGS_BYTES, readSettingsStrict, managedSettingsPath, orderRules, parseSettings, settingsPaths } from './permissions.ts'
-import { defaultModeHint, isReplyPermissionMode, launchedModeNote, MODE_HINT, MODE_LABEL, modeEmphasis, modeLabel, modeName, modeRefusesStartDraft, modeSkipsRules, REPLY_MODES, replyModeOf, shortReplyMode, skipModeInArgs } from '../../shared/permissions.ts'
+import { defaultModeHint, isReplyPermissionMode, launchedModeNote, MODE_HINT, MODE_LABEL, modeEmphasis, modeLabel, modeName, modeRefusesMcpSend, modeRefusesStartDraft, modeSkipsRules, REPLY_MODES, replyModeOf, shortReplyMode, skipModeInArgs } from '../../shared/permissions.ts'
 
 test('MODE_HINT / modeLabel: 何が起きるかは日本語で添え、タグ・モーダル用は「名前 — 説明」（#271）', () => {
   // 名前を英語にしても、説明が消えてはいけない（メニューの補足と見出しのタグが空になる）
@@ -302,4 +302,18 @@ test('modeRefusesStartDraft: sai_start が断るのは素通しだけ。SAI_CLAU
   assert.equal(skipModeInArgs(['--permission-mode', 'auto', '--settings', '{"permissions":{"defaultMode":"bypassPermissions"}}'], modeRefusesStartDraft), 'bypassPermissions')
   // 既定（modeSkipsRules）はいままでどおり Auto mode も拾う
   assert.equal(skipModeInArgs(['--permission-mode', 'auto']), 'auto')
+})
+
+test('modeRefusesMcpSend: tailnet の sai_send は、許可を聞かないモード（Auto mode・素通し）の相手には unattended_projects に書いてあるときだけ送る（#922）', () => {
+  for (const m of ['auto', 'bypassPermissions']) {
+    assert.equal(modeRefusesMcpSend(m, false), true, m)
+    assert.equal(modeRefusesMcpSend(m, true), false, m)
+  }
+  for (const m of ['acceptEdits', 'plan', 'default', '']) {
+    assert.equal(modeRefusesMcpSend(m, false), false, m)
+    assert.equal(modeRefusesMcpSend(m, true), false, m)
+  }
+  // ループ・待ちの線は変えない
+  assert.equal(modeSkipsRules('auto'), true)
+  assert.equal(modeSkipsRules('bypassPermissions'), true)
 })

@@ -62,6 +62,7 @@ const whois: Record<string, WhoisInfo> = {
   '100.64.0.2': { login: 'me@example.com', tagged: false, node: 'laptop', caps: { [MCP_CAP]: [{ tools: ['send'], origins: [DASH] }] } },
   '100.64.0.3': { login: 'tagged-devices', tagged: true, node: 'ci', caps: {} },
   '100.64.0.4': { login: 'tagged-devices', tagged: true, node: 'ci', caps: { [MCP_CAP]: [{ tools: ['read'] }] } },
+  '100.64.0.5': { login: 'orch@example.com', tagged: false, node: 'orch', caps: { [MCP_CAP]: [{ tools: ['send'], unattended_projects: ['O/R'] }] } },
 }
 /** capability の無いユーザーの端末 */
 const USER = { 'Tailscale-User-Login': 'me@example.com', 'X-Forwarded-For': '100.64.0.1' }
@@ -70,6 +71,8 @@ const SENDER = { 'Tailscale-User-Login': 'me@example.com', 'X-Forwarded-For': '1
 /** タグ付きの端末（Serve は identity ヘッダを付けない） */
 const CI = { 'X-Forwarded-For': '100.64.0.3' }
 const CI_READ = { 'X-Forwarded-For': '100.64.0.4' }
+/** send と、許可を聞かないモードの相手にも送ってよいリポジトリ（o/r）を与えたユーザーの端末（#922） */
+const UNATTENDED = { 'Tailscale-User-Login': 'orch@example.com', 'X-Forwarded-For': '100.64.0.5' }
 
 /** worktree の作りかけ（#795）。置いていない cwd は git のリポジトリでない扱い */
 const git = new FakeWorkGit()
@@ -345,6 +348,79 @@ test('/mcp: sai_send は見出し付きで相手のターンを起動し、sai_w
 
   for (let i = 1; i < MCP_SEND_MAX; i++) assert.equal((await call('sai_send', { to: 'A1@r', text: `${i}` }, SENDER)).isError, undefined)
   assert.match((await call('sai_send', { to: 'A1@r', text: 'もう一回' }, SENDER)).text, /回まで/)
+})
+
+test('/mcp: capability の unattended_projects に書いたリポジトリだけ、許可を聞かないモード（Auto mode・素通し）のセッションにも sai_send で送れる（#922）', async () => {
+  const setMode = (id: string, mode: string) => fetch(`${base}/api/sessions/${encodeURIComponent(id)}/meta`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ permission_mode: mode }) })
+  const line = (text: string, id: string) => text.split('\n').find((l) => l.startsWith(`- ${id}`)) ?? ''
+  const targetMode = async (messageId: string) => {
+    const state = JSON.parse(await readFile(join(dir, 'agent-messages.json'), 'utf-8')) as { messages: { message_id: string; target_mode?: string }[] }
+    return state.messages.find((m) => m.message_id === messageId)?.target_mode
+  }
+  try {
+    // 「送れない」は呼び出し元の capability で出し分ける
+    assert.match(line((await call('sai_sessions', {}, SENDER)).text, 'P1@r'), /送れない: 許可を聞かないモード（Bypass permissions）.*unattended_projects/)
+    const listed = line((await call('sai_sessions', {}, UNATTENDED)).text, 'P1@r')
+    assert.doesNotMatch(listed, /送れない/)
+    assert.match(listed, /（許可を聞かないモード: Bypass permissions）/)
+
+    // 素通しの P1（o/r）に送れる。費用の上限も今までどおり付き、記録に送った時点のモードが残る
+    const sent = await call('sai_send', { to: 'P1@r', text: '見て' }, UNATTENDED)
+    assert.equal(sent.isError, undefined, sent.text)
+    assert.match(sent.text, /許可を聞かないモード（Bypass permissions）/)
+    const launched = runner.started[runner.started.length - 1]!
+    assert.equal(launched.id, 'P1@r')
+    assert.equal(launched.cmd.args[launched.cmd.args.indexOf('--max-budget-usd') + 1], String(AGENT_TURN_MAX_BUDGET_USD))
+    assert.equal(await targetMode(/message_id: ([0-9a-f]+)/.exec(sent.text)?.[1] ?? ''), 'bypassPermissions')
+
+    // Auto mode も同じ
+    assert.equal((await setMode('P1@r', 'auto')).status, 200)
+    const auto = await call('sai_send', { to: 'P1@r', text: '見て' }, UNATTENDED)
+    assert.equal(auto.isError, undefined, auto.text)
+    assert.equal(await targetMode(/message_id: ([0-9a-f]+)/.exec(auto.text)?.[1] ?? ''), 'auto')
+    // 聞かれるモードの相手には印を付けない
+    const plain = await call('sai_send', { to: 'A1@r', text: '見て' }, UNATTENDED)
+    assert.equal(plain.isError, undefined, plain.text)
+    assert.equal(await targetMode(/message_id: ([0-9a-f]+)/.exec(plain.text)?.[1] ?? ''), undefined)
+
+    // 書いていないリポジトリ（o/other）の Auto mode には送れない
+    assert.equal((await setMode('C1@r', 'auto')).status, 200)
+    const runs = runner.started.length
+    const refused = await call('sai_send', { to: 'C1@r', text: '見て' }, UNATTENDED)
+    assert.equal(refused.isError, true)
+    assert.match(refused.text, /Auto mode.*unattended_projects/)
+    assert.equal(runner.started.length, runs, '送っていない')
+  } finally {
+    assert.equal((await setMode('P1@r', 'bypassPermissions')).status, 200)
+    assert.equal((await setMode('C1@r', '')).status, 200)
+  }
+})
+
+test('/mcp: 許可を聞かないモードは、回っているターンを起こしたときのモードと SAI_CLAUDE_ARGS も見る（#922。sai_start の #896 と同じ 3 か所）', async () => {
+  const line = (text: string, id: string) => text.split('\n').find((l) => l.startsWith(`- ${id}`)) ?? ''
+  // メタは何も選んでいないが、いま回っているターンは Auto mode で起こした
+  runner.busy.set('B1@r', { since: new Date().toISOString(), permission_mode: 'auto' } as Replying)
+  try {
+    const runs = runner.started.length
+    const refused = await call('sai_send', { to: 'B1@r', text: '見て' }, SENDER)
+    assert.equal(refused.isError, true)
+    assert.match(refused.text, /Auto mode/)
+    assert.equal(runner.started.length, runs)
+  } finally {
+    runner.busy.delete('B1@r')
+  }
+  const saved = process.env.SAI_CLAUDE_ARGS
+  process.env.SAI_CLAUDE_ARGS = '--permission-mode auto'
+  try {
+    const list = (await call('sai_sessions', {}, SENDER)).text
+    assert.match(line(list, 'B1@r'), /送れない: 許可を聞かないモード（Auto mode）/)
+    // SAI_CLAUDE_ARGS が届くのは Claude だけ
+    assert.doesNotMatch(line(list, 'K1@r'), /許可を聞かないモード/)
+    assert.doesNotMatch(line((await call('sai_sessions', {}, UNATTENDED)).text, 'B1@r'), /送れない/)
+  } finally {
+    if (saved === undefined) delete process.env.SAI_CLAUDE_ARGS
+    else process.env.SAI_CLAUDE_ARGS = saved
+  }
 })
 
 type ListedSession = { id: string; manager_draft?: { text: string; at: number } }

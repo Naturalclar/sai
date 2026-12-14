@@ -5,7 +5,10 @@
 // grants の書き方（tailnet の ACL）:
 //   "grants": [{
 //     "src": ["autogroup:member"], "dst": ["<SAI のマシン>"],
-//     "app": { "github.com/naturalclar/sai/cap/mcp": [{ "tools": ["read", "draft", "send"], "origins": ["https://dash.<tailnet>.ts.net"] }] }
+//     "app": { "github.com/naturalclar/sai/cap/mcp": [{ "tools": ["read", "draft", "send"], "origins": ["https://dash.<tailnet>.ts.net"],
+//                                                     "unattended_projects": ["owner/repo"] }] }
+//   `unattended_projects`（#922）は、許可を聞かないモード（Auto mode・素通し）のセッションにも `sai_send` で送ってよいリポジトリ。
+//   書いていないリポジトリのそのモードのセッションには送らない（`send` が無ければ、書いてあっても送れない）
 //   }]
 import type { CapMap, Identity } from '../auth.ts'
 
@@ -26,6 +29,23 @@ export interface McpAccess {
   origins: ReadonlySet<string>
   /** 誰か。送った文の見出しに出し、送った回数と `sai_wait` の本人確認の鍵にする */
   caller: string
+  /**
+   * 許可を聞かないモード（Auto mode・素通し）のセッションにも送ってよいリポジトリ（`owner/repo` を小文字で。#922）。
+   * capability に書いたものだけで、既定は空（ループバック・capability の無い tailnet のユーザーには付かない）
+   */
+  unattendedProjects: ReadonlySet<string>
+}
+
+/** `owner/repo` の形にそろえる（小文字）。形が違えば空（`*` のような書き方で全部を開けない） */
+export function normalizeProject(value: string): string {
+  const v = value.trim().toLowerCase()
+  return /^[a-z0-9._-]+\/[a-z0-9._-]+$/.test(v) ? v : ''
+}
+
+/** 相手のリポジトリが `unattended_projects` に書いてあるか（#922） */
+export function unattendedListed(access: McpAccess, project: string | undefined): boolean {
+  const p = normalizeProject(project ?? '')
+  return p !== '' && access.unattendedProjects.has(p)
 }
 
 /** Origin の形にそろえる（小文字、末尾の `/` を落とす）。形が違えば空 */
@@ -35,9 +55,10 @@ export function normalizeOrigin(value: string): string {
 }
 
 /** capability（`MCP_CAP` の値の配列）から、使ってよいツールのまとまりと Origin を集める。知らない値は捨てる */
-export function parseMcpCaps(caps: CapMap): { scopes: Set<McpScope>; origins: Set<string> } {
+export function parseMcpCaps(caps: CapMap): { scopes: Set<McpScope>; origins: Set<string>; unattendedProjects: Set<string> } {
   const scopes = new Set<McpScope>()
   const origins = new Set<string>()
+  const unattendedProjects = new Set<string>()
   for (const entry of caps[MCP_CAP] ?? []) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
     const e = entry as Record<string, unknown>
@@ -50,8 +71,14 @@ export function parseMcpCaps(caps: CapMap): { scopes: Set<McpScope>; origins: Se
         if (origin) origins.add(origin)
       }
     }
+    if (Array.isArray(e.unattended_projects)) {
+      for (const p of e.unattended_projects) {
+        const project = typeof p === 'string' ? normalizeProject(p) : ''
+        if (project) unattendedProjects.add(project)
+      }
+    }
   }
-  return { scopes, origins }
+  return { scopes, origins, unattendedProjects }
 }
 
 /**
@@ -61,11 +88,11 @@ export function parseMcpCaps(caps: CapMap): { scopes: Set<McpScope>; origins: Se
  * - タグ付きの端末: capability に書いたものだけ（無ければ何も使えない）
  */
 export function mcpAccess(who: Identity): McpAccess {
-  if (who.kind === 'local') return { scopes: new Set(['read', 'draft']), origins: new Set(), caller: 'このマシン' }
+  if (who.kind === 'local') return { scopes: new Set(['read', 'draft']), origins: new Set(), caller: 'このマシン', unattendedProjects: new Set() }
   const granted = parseMcpCaps(who.caps)
   if (who.kind === 'tailnet') {
     granted.scopes.add('read')
     granted.scopes.add('draft')
   }
-  return { scopes: granted.scopes, origins: granted.origins, caller: who.kind === 'tailnet' ? who.login : `タグ付きの端末 ${who.node || '(名前なし)'}` }
+  return { scopes: granted.scopes, origins: granted.origins, unattendedProjects: granted.unattendedProjects, caller: who.kind === 'tailnet' ? who.login : `タグ付きの端末 ${who.node || '(名前なし)'}` }
 }

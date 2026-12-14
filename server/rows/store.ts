@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 import type { FeedRow, SessionSummary } from '../../shared/types.ts'
-import { aggregate, recentDates } from './aggregate.ts'
+import { aggregate, localDate, recentDates } from './aggregate.ts'
 
 interface CachedFile {
   mtimeMs: number
@@ -203,12 +203,13 @@ export class FeedStore {
 
   /** アーカイブの比較範囲は表示日数から独立させる。実在する日付ファイルだけを集める。 */
   sessionsSince(since: string): Promise<{ rev: string; sessions: SessionSummary[] }> {
-    return this.share('archive:' + since, async () => {
+    const today = localDate(new Date().toISOString())
+    return this.share('archive:' + since + ':' + today, async () => {
       const names = await readdir(this.directory)
       const dates = new Set<string>()
       for (const name of names) {
         const day = FEED_FILE_RE.exec(name)?.[1]
-        if (day && day >= since) dates.add(day)
+        if (day && day >= since && day <= today) dates.add(day)
       }
       return this.readSessions('archive', [...dates].sort().reverse())
     })

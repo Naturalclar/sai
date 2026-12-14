@@ -599,6 +599,11 @@ test('/mcp: 表示期間外の日に同期された返信で、今日のフィ�
   const path = join(dir, localDate(earlier.toISOString()) + '.remote.jsonl')
   const old = row(earlier, 'delayed', { repo: 'r', text: '過去の返信' })
   const today = row(now, 'delayed', { repo: 'r', text: '今日のセッション' })
+  // 時計が進んだ別端末の翌日ファイルは、通常の一覧が読む日付になるまで復帰の根拠にしない。
+  const tomorrow = minutesAgo(-24 * 60)
+  const futureFile = join(dir, localDate(tomorrow.toISOString()) + '.remote.jsonl')
+  const future = row(tomorrow, 'delayed', { repo: 'r', text: '翌日分の返信' })
+  await writeFile(futureFile, JSON.stringify(future) + '\n')
   await writeFile(path, JSON.stringify(old) + '\n')
   await appendFile(feedFile, JSON.stringify(today) + '\n')
   assert.equal((await call('sai_archive', args, archiver)).isError, undefined)

@@ -1747,7 +1747,7 @@ export function createApp(
     // 結果が決まっていたらアーカイブする。`path` が前の呼び出しで記録済みのぶん（この仕組みより前の解説）もここで拾う。
     // 名前・許可モードは残すので、今のメタに重ねる
     if (!running && (rec.path || rec.missing)) {
-      const meta = await metaStore.get(rec.session)
+      const meta = await metaStore.get(rec.session).catch(() => null)
       if (!meta?.archived_at) await metaStore.set(rec.session, { ...meta, archived_at: new Date().toISOString() }).catch(() => {})
     }
     const root = await realpath(explainTmp).catch(() => '')

@@ -14,7 +14,8 @@ export const MCP_CAP = 'github.com/naturalclar/sai/cap/mcp'
 
 /**
  * ツールのまとまり。`read` = 一覧・本文・手順を読む、`draft` = 宛先の入力欄に案を置く（#565。ターンは起こさず、送るのは人）、
- * `send` = 別のセッションに送る・返答を待つ
+ * `send` = 別のセッションに送る・返答を待つ、外部エージェントの会話を記録する（`sai_record`。新しい scope を作らず
+ * `send` を流用するのは、tailnet の ACL を書き換えずに済ませるため。記録は行を足すだけでターンは起こさない）
  */
 export type McpScope = 'read' | 'draft' | 'send'
 const SCOPES: readonly McpScope[] = ['read', 'draft', 'send']

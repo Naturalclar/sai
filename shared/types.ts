@@ -8,7 +8,16 @@ import type { TurnUsage } from './turnUsage.ts'
 
 import type { ReviewDecision } from './prReviewState.ts'
 
-export type Agent = 'claude' | 'codex' | 'opencode' | 'grok' | 'unknown'
+export type Agent = 'claude' | 'codex' | 'opencode' | 'grok' | ExternalAgent | 'unknown'
+
+/**
+ * 外部エージェント（このマシンでフックを回せない個人エージェント）。会話は `sai_record`（MCP）で
+ * 1 ターンずつ記録して、ほかのセッションと同じ一覧に並べる。SAI からは返信できない
+ * （返信はメールなど各サービスの承認フローが経路。`shared/reply.ts`）
+ */
+export type ExternalAgent = 'muse' | 'grokbot' | 'dots'
+export const EXTERNAL_AGENTS: readonly ExternalAgent[] = ['muse', 'grokbot', 'dots']
+export const isExternalAgent = (v: unknown): v is ExternalAgent => EXTERNAL_AGENTS.includes(v as ExternalAgent)
 export type SessionSource = 'payload' | 'rollout' | 'synth' | ''
 
 /**

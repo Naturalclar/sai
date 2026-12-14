@@ -44,6 +44,7 @@ import { mcpAccess, normalizeOrigin } from './access.ts'
 import type { McpAccess } from './access.ts'
 import { handleRpc, protocolVersionOk, textResult } from './protocol.ts'
 import type { McpTool } from './protocol.ts'
+import { appendRecord, parseRecordArgs, recordRow } from './record.ts'
 import type { McpSendLimiter } from './sendLimit.ts'
 
 /** 回数の枠は持ち主の `createApp()` が作ったものを足して渡す */
@@ -296,6 +297,33 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
           if (Date.now() >= until) return textResult('まだ返答がありません。あとでもう一度 sai_wait を呼んでください')
           await new Promise((r) => setTimeout(r, AGENT_POLL_MS))
         }
+      },
+    },
+    {
+      name: 'sai_record',
+      // 権限は send を流用する（access.ts）。capability を持つ呼び出し元だけが記録できる
+      scope: 'send',
+      description:
+        '外部エージェント（muse / grokbot / dots）の会話を 1 ターン記録して、SAI のセッション一覧に並べる。session は会話ごとに安定した ID（同じ ID で記録し続けると 1 つのセッションになる）。user_text はそのターンの入力、text はエージェントの返答。本文は 20000 字で切る。記録だけで、ターンは起こさないし SAI から返信もできない',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          agent: { type: 'string', enum: ['muse', 'grokbot', 'dots'], description: 'どの外部エージェントの会話か' },
+          session: { type: 'string', description: '会話の安定した ID（英数字で始まる 128 字まで、英数字と . _ -）' },
+          user_text: { type: 'string', description: 'そのターンの入力（空文字でもよい）' },
+          text: { type: 'string', description: 'エージェントの返答' },
+          title: { type: 'string', description: '会話の題名（任意）' },
+          model: { type: 'string', description: 'そのターンのモデル（任意）' },
+        },
+        required: ['agent', 'session', 'user_text', 'text'],
+      },
+      run: async (args) => {
+        const input = parseRecordArgs(args)
+        if (typeof input === 'string') return textResult(input, true)
+        const row = recordRow(input, access.caller, new Date())
+        await appendRecord(store.directory, row)
+        await appendFile(join(store.directory, 'reply.log'), `--- ${row.ts} ${mcpFrom(access)} → ${input.session}@${input.agent} 記録（${row.text.length} 字）\n`).catch(() => {})
+        return textResult(`${input.session}@${input.agent} に 1 ターン記録しました（SAI のセッション一覧に出ます）`)
       },
     },
   ]

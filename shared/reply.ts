@@ -18,6 +18,11 @@ import { withSuffix } from './sessionLabels.ts'
 export function replyBlockedReason(s: Pick<SessionSummary, 'id' | 'agent' | 'session_source'> & { host?: string }, selfHost: string): string {
   // Grok Build（#325）はまだ記録と表示だけ。返信の口（grok -p --resume）は実機で確かめてから足す
   if (s.agent === 'grok') return 'Grok のセッションにはまだ SAI から返信できません'
+  // 外部エージェント（sai_record で記録した会話）は、このマシンに再開する実体が無い。
+  // 返信はメールなど各サービスの承認フローが経路なので、SAI の入力欄は出さない
+  if (s.agent === 'muse') return 'Muse のセッションには SAI から返信できません'
+  if (s.agent === 'grokbot') return 'Grok Bot のセッションには SAI から返信できません'
+  if (s.agent === 'dots') return 'dots のセッションには SAI から返信できません'
   if (s.agent !== 'claude' && s.agent !== 'codex' && s.agent !== 'opencode') return 'エージェントが不明なので再開できません'
   // 別のマシンのセッションは、ここで再開しても続きにならない（CLI もその履歴もあちら側にある）
   if (isRemoteHost(s.host, selfHost)) return `別のマシン（${s.host}）のセッションなので、ここからは再開できません`

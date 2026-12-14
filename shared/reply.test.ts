@@ -91,6 +91,12 @@ test('replyBlockedReason: Grok のセッションにはまだ返信しない（#
   assert.equal(replyBlockedReason(summary({}), SELF), '', 'Claude は今までどおり通る')
 })
 
+test('replyBlockedReason: 外部エージェント（muse / grokbot / dots）には SAI から返信できない', () => {
+  assert.match(replyBlockedReason(summary({ agent: 'muse', agents: ['muse'] }), SELF), /Muse のセッションには SAI から返信できません/)
+  assert.match(replyBlockedReason(summary({ agent: 'grokbot', agents: ['grokbot'] }), SELF), /Grok Bot のセッションには SAI から返信できません/)
+  assert.match(replyBlockedReason(summary({ agent: 'dots', agents: ['dots'] }), SELF), /dots のセッションには SAI から返信できません/)
+})
+
 test('replyBlockedReason: 別のマシンなら、合成 ID より先にそちらを理由にする', () => {
   // どちらも本当だが、「別のマシン」の方が根本の理由。ID が取れていても、あちらの CLI と履歴には手が届かない。
   // 「IDが合成」だけ出すと「ID さえ取れれば返信できる」と読めてしまう

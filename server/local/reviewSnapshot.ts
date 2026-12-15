@@ -8,6 +8,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import type { ReviewItem, ReviewSnapshotView } from '../../shared/types.ts'
 
 /** 写しの版。上がったら読み方を足す（知らない版は読まずに理由を返す） */
 export const REVIEW_SNAPSHOT_VERSION = 1
@@ -20,32 +21,7 @@ export const REVIEW_TITLE_MAX = 300
 /** 返す件数の上限 */
 export const REVIEW_ITEMS_MAX = 500
 
-export interface ReviewItem {
-  repo: string
-  number: number | null
-  url: string | null
-  title: string | null
-  author: string | null
-  /** 見張りの分類の表示（`レビュー依頼・コメント` など。同じ PR の種類を並べたもの） */
-  kind: string | null
-  /** 分類の機械向けの名前（`review_requested` / `assign` / `comment` など） */
-  kinds: string[]
-  category: 'work' | 'oss' | null
-  updated_at: string | null
-  /** brief-pr の解説の HTML のパス（見張りが知っていれば） */
-  brief_html: string | null
-}
-
-export interface ReviewSnapshotView {
-  /** 写しを見張りが書いた時刻。写しが無ければ null */
-  observed_at: string | null
-  /** SAI が写しを読んだ時刻 */
-  read_at: string
-  source: 'gh-review-watch'
-  items: ReviewItem[]
-  /** 写しが無い・読めないときの理由 */
-  note?: string
-}
+export type { ReviewItem, ReviewSnapshotView }
 
 const str = (v: unknown, max = 2000): string | null => (typeof v === 'string' && v.length > 0 ? v.slice(0, max) : null)
 /** ISO 8601 の日時だけ（`Date.parse` は括弧の中や文を読み飛ばすので、形と長さで見る） */

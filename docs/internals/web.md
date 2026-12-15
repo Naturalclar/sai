@@ -24,6 +24,7 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 - 要対応・PR の一覧・フィードのペインは `ChatPane` の `onClickCapture` で `a[href^="#/s/"]` のクリックを先に見て、`openInNeighbor()`（押されたペインの列を起点に）で隣へ開く（`App.tsx` の `openFromPinned()`）。`TodoRow` などの中身には何も渡していない。
 - 新しいセッションのペインは、`NewSessionStarting` の `onArrived`（→ `App.tsx` の `startedInPane()`）が `replaceItem(layout, { kind: 'new' }, セッション)` で**そのペインの列**を入れ替える（フォーカスのある列ではない。フォーカスは動かさず、URL はフォーカスのあるペインに合わせ直すだけ）。`onArrived` は並びが変わるたびに作り直されるので、effect の依存に入れず ref で持つ。
 - `PrListView` は取得を自分の mount のときと「更新」だけで持つ（ポーリングに乗せない）。ペインの key は列の番号なので、フォーカスを移しても作り直さない（`onStatus` が替わるだけ）。サイドバーの印の `useSessionPrs()` の取得とは別。
+- レビュー待ち（#933）は `PrListView` が PR と同じときに `api.reviews()` で取り、`ReviewQueue`（塊）→ `ReviewQueueRow`（1 行）に渡す。並べ方・古さ・状態は `reviewQueueLabels.ts`（`reviewQueueLabels.test.ts`）。「何分前」「古い」は描画中に `Date.now()` を呼ばず、写しを読んだ時刻（`read_at`）で数える。
 - `FeedView` は `focused` を受けて、許可の `⌘Enter`（`ApprovalBubble` の `hotkey`）をフォーカスのあるときだけにする。フィードは 1 つしか並ばないので、`useGalleries()` / `useDiffSummaries()` の取得はペインの数で増えない。フィードから開いた差分は、フィードのペインが出ている間 `visibleDiff()` に `feed` の route を渡して残す。
 - サイドバーの固定の項目の印は `SessionList` の `pinnedShown`（フォーカスの無い方に出ている種類）。
 - ⌘K の `⌘Enter` は `CommandPalette` の `onOpenBeside(hash)`。許可のバブルの `⌘Enter`（window の capture）が先に拾わないよう、`hotkeyApplies()` の第 3 引数（`role="dialog"` の中で押されたか）で断る。

@@ -74,6 +74,7 @@ import type { SessionTurnResponse, TurnOutputResponse, TurnStepsResponse,
   PrReviewResponse,
   PrRepo,
   PrsResponse,
+  ReviewSnapshotView,
   SessionsResponse,
   ForkSessionRequest,
   ReviewRequest,
@@ -286,6 +287,8 @@ const USAGE_REFRESH_PATH = '/api/usage/refresh'
 const SEARCH_PATH = '/api/search'
 // GitHub に出ている PR（#524）。読むだけ
 const PRS_PATH = '/api/prs'
+/** 見張りの写しにあるレビュー待ちの PR（#933）。`sai_reviews` と同じものを読むだけ */
+const REVIEWS_PATH = '/api/reviews'
 /** 並べるリポジトリを拾うセッションの窓。アーカイブ済みのセッションのリポジトリも入る */
 const PRS_REPO_DAYS = 30
 /** `/api/prs/<owner>/<repo>/<番号>/review`（#526）。GitHub にレビューを投稿する */
@@ -3716,7 +3719,9 @@ export function createApp(
   /** tailnet から送った回数（呼んだ人ごと） */
   // 立て直しても 10 分 5 回の枠を数え直さない（#440）
   const mcpLimiter = new McpSendLimiter(Date.now, join(store.directory, MCP_SENDS_FILE))
-  const { mcpBusy, mcpHttp } = createMcpRoutes({ ...ctx, mcpLimiter, reviewSnapshot: terminal.reviewSnapshot ?? new ReviewSnapshot('') })
+  /** 見張りの写し（#931）。MCP の `sai_reviews` と画面の `GET /api/reviews`（#933）が同じものを読む。本物の置き場を組むのは `main.ts` だけ */
+  const reviewSnapshot = terminal.reviewSnapshot ?? new ReviewSnapshot('')
+  const { mcpBusy, mcpHttp } = createMcpRoutes({ ...ctx, mcpLimiter, reviewSnapshot })
 
   /**
    * POST /api/approvals。返信中の CLI から（server/approvals/approve-mcp.ts 経由で）許可・質問を預かる。
@@ -4936,6 +4941,13 @@ export function createApp(
         const [rows, { sessions }] = await Promise.all([rowsNow(days), sessionsWithMeta(days)])
         const { hits, truncated } = searchRows(rows, words, sessions)
         return json(res, { q: rawQuery, days, hits, truncated, scanned: rows.length } satisfies SearchResponse)
+      }
+
+      // レビュー待ちの PR（#933）。見張りの写しを読むだけ（`gh` は叩かない・見張りの既読の印は触らない）。
+      // 3 秒のポーリングには乗せない（PR のペインを開いたとき・「更新」のときだけ）。`fresh=1` は (mtime, size) のキャッシュを捨てて読み直す
+      if (path === REVIEWS_PATH) {
+        const payload: ReviewSnapshotView = await reviewSnapshot.read({ refresh: q.get('fresh') === '1' })
+        return json(res, payload)
       }
 
       // GitHub に出ている PR（#524）。**読むだけ**で、並べるのは記録で知っているリポジトリ（セッションの remote）だけ。

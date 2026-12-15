@@ -2654,3 +2654,34 @@ export interface UsageReportResponse {
   /** トークンの多い順 */
   by_model: UsageReportRow[]
 }
+
+/**
+ * 見張り（gh-review-watch）の写しにあるレビュー待ちの PR（#931）。読むのは `server/local/reviewSnapshot.ts`、
+ * 出すのは MCP の `sai_reviews` と `GET /api/reviews`（#933）
+ */
+export interface ReviewItem {
+  repo: string
+  number: number | null
+  url: string | null
+  title: string | null
+  author: string | null
+  /** 見張りの分類の表示（`レビュー依頼・コメント` など。同じ PR の種類を並べたもの） */
+  kind: string | null
+  /** 分類の機械向けの名前（`review_requested` / `assign` / `comment` など） */
+  kinds: string[]
+  category: 'work' | 'oss' | null
+  updated_at: string | null
+  /** brief-pr の解説の HTML のパス（見張りが知っていれば） */
+  brief_html: string | null
+}
+
+export interface ReviewSnapshotView {
+  /** 写しを見張りが書いた時刻。写しが無ければ null */
+  observed_at: string | null
+  /** SAI が写しを読んだ時刻 */
+  read_at: string
+  source: 'gh-review-watch'
+  items: ReviewItem[]
+  /** 写しが無い・読めないときの理由 */
+  note?: string
+}

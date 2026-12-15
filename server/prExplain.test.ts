@@ -17,7 +17,7 @@ import { localDate } from './rows/aggregate.ts'
 import { row } from './rows/aggregate.test.ts'
 import type { PrBrowser, PrView } from './git/prs.ts'
 import type { ReplyCommand, Runner } from './reply/runner.ts'
-import { PR_EXPLAIN_CSP, briefHtmlIn, explainView } from './git/prExplains.ts'
+import { PR_EXPLAIN_CSP, briefHtmlIn, explainTurnInside, explainView } from './git/prExplains.ts'
 
 const summary = (number: number): PrSummary => ({
   number,
@@ -217,18 +217,11 @@ test('回し終えたら返答の file:// から拾って鍵で配る。CSP: san
   const shown = (await detail(7)).explain
   assert.equal(shown?.state, 'ready')
   assert.equal(shown?.stale, false)
-  // 結果が決まったら解説のセッションをアーカイブする（名前・許可モードは残す）。開き直しても時刻は変わらない
-  const archived = await metaOf(id)
-  assert.ok(archived.archived_at, 'アーカイブ済み')
-  assert.equal(archived.name, 'PR #7 の解説')
-  assert.equal(archived.permission_mode, 'bypassPermissions')
-  await detail(7)
-  assert.equal((await metaOf(id)).archived_at, archived.archived_at, '冪等')
-  // path が記録済みで未アーカイブのぶん（この仕組みより前の解説）も、開いたときにアーカイブする
-  await fetch(`${base}/api/sessions/${encodeURIComponent(id)}/meta`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived_at: '' }) })
-  assert.equal((await metaOf(id)).archived_at, undefined)
-  await detail(7)
-  assert.ok((await metaOf(id)).archived_at, '記録済みの path でもアーカイブする')
+  // リポジトリごとの解説のセッション（#926）はほかの PR でも使うので、結果が決まってもアーカイブしない
+  const kept = await metaOf(id)
+  assert.equal(kept.archived_at, undefined, '共有のセッションはアーカイブしない')
+  assert.equal(kept.name, 'o/known の PR の解説')
+  assert.equal(kept.permission_mode, 'bypassPermissions')
   assert.ok(!JSON.stringify(shown).includes(tmpRoot), 'パスは画面に渡さない')
   const got = await fetch(`${base}/api/pr-explain/${shown?.key}`)
   assert.equal(got.status, 200)
@@ -254,19 +247,112 @@ test('回し終えたら返答の file:// から拾って鍵で配る。CSP: san
   assert.equal((await fetch(`${base}/api/pr-explain/${shown?.key}`)).status, 404)
 })
 
-test('回し終えても HTML が見つからなければ failed。そのセッションの次のターンでできたら拾い直す', async () => {
-  assert.equal((await post('/api/prs/o/known/8/explain')).status, 202)
-  const { id } = runner.started.at(-1)!
+test('同じリポジトリの次の PR は同じセッションを resume して回す（#926）。回っている間は別の PR も 409。結果は自分のターンからだけ拾う', async () => {
+  const shared = runner.started[0]!.id
+  const startedCount = runner.started.length
+  const res = await post('/api/prs/o/known/8/explain')
+  assert.equal(res.status, 202)
+  assert.equal(((await res.json()) as PrExplainResponse).explain.session, shared, '同じセッション')
+  assert.equal(runner.started.length, startedCount + 1)
+  const { id, cmd } = runner.started.at(-1)!
+  assert.equal(id, shared)
+  assert.equal(cmd.text, '/brief-pr https://github.com/o/known/pull/8')
+  assert.ok(cmd.args.includes('--resume'), '続きとして回す')
+  assert.equal(cmd.args[cmd.args.indexOf('--permission-mode') + 1], 'bypassPermissions', 'メタの許可モードが続く')
+  for (const flag of ['--dangerously-skip-permissions', '--allowedTools', '--allowed-tools']) assert.ok(!cmd.args.includes(flag), flag)
+  // 回っている間は、同じ PR もほかの PR も断る（リポジトリで 1 本ずつ）
+  const other = await post('/api/prs/o/known/9/explain')
+  assert.equal(other.status, 409)
+  assert.match(((await other.json()) as { error: string }).error, /ほかの PR/)
+  assert.match(((await (await post('/api/prs/o/known/8/explain')).json()) as { error: string }).error, /この PR/)
+  // 前の PR（7）の解説は、次が始まっても前の結果のまま（回っている扱いにしない）
+  assert.equal((await detail(7)).explain?.state, 'gone')
+  // 回し終えて、このターンで HTML が無ければ failed（前の PR の brief を拾わない）
   runner.busy.delete(id)
   assert.equal((await detail(8)).explain?.state, 'failed')
-  // failed でも結果は決まっているのでアーカイブする（そのセッションで返せば新しい行で自動で戻る）
-  const archivedAt = (await metaOf(id)).archived_at
-  assert.ok(archivedAt, 'failed でもアーカイブ済み')
+  assert.equal((await metaOf(id)).archived_at, undefined, 'failed でも共有のセッションはアーカイブしない')
   // 人がそのセッションで「続けて」と返し、次のターンで HTML ができた
   const path = await brief('brief-pr-later')
-  const later: FeedRow = row(new Date(), id.split('@')[0]!, { repo: 'known', cwd: repoDir, project: 'o/known', remote: 'https://github.com/o/known', text: `📄 [brief.html を開く](file://${path})` })
+  const later: FeedRow = row(new Date(Date.now() + 2000), id.split('@')[0]!, { repo: 'known', cwd: repoDir, project: 'o/known', remote: 'https://github.com/o/known', text: `📄 [brief.html を開く](file://${path})` })
   await appendFile(join(feedDir, `${localDate(new Date().toISOString())}.jsonl`), `${JSON.stringify(later)}\n`)
   assert.equal((await detail(8)).explain?.state, 'ready')
-  // 返したあとは archived_at を書き直さない（新しい行が archived_at を追い越して一覧に戻ったままになる）
-  assert.equal((await metaOf(id)).archived_at, archivedAt)
+})
+
+test('次の PR を始めたら、前の PR の解説はそれまでのターンからだけ拾う（#926）', async () => {
+  const shared = runner.started[0]!.id
+  // PR 10 を回し、HTML の無いまま終わった
+  assert.equal((await post('/api/prs/o/known/10/explain')).status, 202)
+  runner.busy.delete(shared)
+  assert.equal((await detail(10)).explain?.state, 'failed')
+  // PR 11 を回し、そのターンで HTML ができた。PR 10 はそれを拾わない
+  assert.equal((await post('/api/prs/o/known/11/explain')).status, 202)
+  const path = await brief('brief-pr-eleven')
+  const done: FeedRow = row(new Date(Date.now() + 4000), shared.split('@')[0]!, { repo: 'known', cwd: repoDir, project: 'o/known', remote: 'https://github.com/o/known', text: `📄 [brief.html を開く](file://${path})` })
+  await appendFile(join(feedDir, `${localDate(new Date().toISOString())}.jsonl`), `${JSON.stringify(done)}\n`)
+  runner.busy.delete(shared)
+  assert.equal((await detail(11)).explain?.state, 'ready')
+  assert.equal((await detail(10)).explain?.state, 'failed', '次の PR の brief を拾わない')
+})
+
+test('人がアーカイブしたら、次の解説は新しいセッションを作って表を差し替える（#926）', async () => {
+  const old = runner.started[0]!.id
+  // 前のセッションで PR 14 を回し、HTML の無いまま終わった
+  assert.equal((await post('/api/prs/o/known/14/explain')).status, 202)
+  runner.busy.delete(old)
+  assert.equal((await detail(14)).explain?.state, 'failed')
+  await fetch(`${base}/api/sessions/${encodeURIComponent(old)}/meta`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived_at: new Date().toISOString() }) })
+  const res = await post('/api/prs/o/known/12/explain')
+  assert.equal(res.status, 202)
+  const fresh = ((await res.json()) as PrExplainResponse).explain.session
+  assert.notEqual(fresh, old)
+  assert.ok(!runner.started.at(-1)!.cmd.args.includes('--resume'), '新しいセッション')
+  runner.busy.delete(fresh)
+  // 使い回さなかった前のセッションで人が「続けて」と返し、PR 14 の HTML ができたら拾う（差し替えで窓を閉じない。#936 の再レビュー）
+  const path14 = await brief('brief-pr-fourteen')
+  await appendFile(join(feedDir, `${localDate(new Date().toISOString())}.jsonl`), `${JSON.stringify(row(new Date(Date.now() + 5000), old.split('@')[0]!, { repo: 'known', cwd: repoDir, project: 'o/known', remote: 'https://github.com/o/known', text: `📄 [brief.html を開く](file://${path14})` }))}\n`)
+  assert.equal((await detail(14)).explain?.state, 'ready')
+  // 次はその新しいセッションを使い回す。新しいセッションは記録の窓に行が来てからでないと続けられないので、最初の行を置く
+  await appendFile(join(feedDir, `${localDate(new Date().toISOString())}.jsonl`), `${JSON.stringify(row(new Date(Date.now() + 6000), fresh.split('@')[0]!, { repo: 'known', cwd: repoDir, project: 'o/known', remote: 'https://github.com/o/known', text: '作り物の返答' }))}\n`)
+  assert.equal((await post('/api/prs/o/known/13/explain')).status, 202)
+  assert.equal(runner.started.at(-1)!.id, fresh)
+  runner.busy.delete(fresh)
+})
+
+test('次の PR の記録が上書きされても、前の PR の窓は始めたときに閉じたまま（#926 のレビュー）', async () => {
+  const appendDone = async (id: string, ms: number, text: string) =>
+    appendFile(join(feedDir, `${localDate(new Date().toISOString())}.jsonl`), `${JSON.stringify(row(new Date(Date.now() + ms), id.split('@')[0]!, { repo: 'known', cwd: repoDir, project: 'o/known', remote: 'https://github.com/o/known', text }))}\n`)
+  // PR 20 を回し、HTML の無いまま終わった
+  const res = await post('/api/prs/o/known/20/explain')
+  assert.equal(res.status, 202)
+  const id = ((await res.json()) as PrExplainResponse).explain.session
+  await appendDone(id, 8000, '作り物の返答（HTML なし）')
+  runner.busy.delete(id)
+  assert.equal((await detail(20)).explain?.state, 'failed')
+  // PR 21 を回して HTML ができ、もう一度 PR 21 を回した（PR 21 の記録が上書きされる）
+  assert.equal((await post('/api/prs/o/known/21/explain')).status, 202)
+  const path = await brief('brief-pr-twenty-one')
+  await appendDone(id, 10_000, `📄 [brief.html を開く](file://${path})`)
+  runner.busy.delete(id)
+  assert.equal((await detail(21)).explain?.state, 'ready')
+  assert.equal((await post('/api/prs/o/known/21/explain')).status, 202)
+  runner.busy.delete(id)
+  // PR 20 は PR 21 の brief を拾わない
+  assert.equal((await detail(20)).explain?.state, 'failed')
+})
+
+test('explainTurnInside: 始めたときの最後のターン完了より後、次の解説の始めたときの最後のターン完了まで（#926）', () => {
+  const rec = { at: '2026-12-15T10:00:00.500Z', after: '2026-12-15T09:59:00+00:00' }
+  const next = { at: '2026-12-15T11:00:00.500Z', after: '2026-12-15T10:30:00+00:00' }
+  assert.equal(explainTurnInside('2026-12-15T09:59:00+00:00', rec, next), false, '始めたときにもうあった完了は拾わない')
+  assert.equal(explainTurnInside('2026-12-15T10:30:00+00:00', rec, next), true, '次を始めたときの最後の完了までは自分の分')
+  assert.equal(explainTurnInside('2026-12-15T10:30:01+00:00', rec, next), false, '次の解説のターン')
+  assert.equal(explainTurnInside('2026-12-15T12:00:00+00:00', rec, undefined), true)
+  // 新しいセッションで始めた（前の完了が無い）
+  assert.equal(explainTurnInside('2026-12-15T09:00:00+00:00', { at: rec.at, after: '' }, undefined), true)
+  // 次を始めたときに完了が 1 つも無ければ、自分の分は無い
+  assert.equal(explainTurnInside('2026-12-15T10:10:00+00:00', { at: rec.at, after: '' }, { at: next.at, after: '' }), false)
+  // #926 より前の記録（after なし）は開始の時刻（秒に切り下げ）で見る
+  assert.equal(explainTurnInside('2026-12-15T10:00:00+00:00', { at: rec.at }, undefined), true)
+  assert.equal(explainTurnInside('2026-12-15T09:59:59+00:00', { at: rec.at }, undefined), false)
+  assert.equal(explainTurnInside('2026-12-15T11:00:01+00:00', { at: rec.at }, { at: next.at }), false)
 })

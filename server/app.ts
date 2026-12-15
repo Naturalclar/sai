@@ -1473,12 +1473,13 @@ export function createApp(
       s.pr_state = { repo, number: ref!.number, state }
       keys.push(`${s.id}:${state}`)
       if (state === 'open' || shared.has(s.id) || isRemoteHost(s.host, selfHost())) continue
-      if (s.waiting || s.terminal || (s.last_kind !== 'turn' && s.last_kind !== 'idle')) continue
-      if (launching.has(s.id) || run.running(s.id) || mcpBusy(s.id) || queue.size(s.id) > 0 || (await prClosedArchived.has(s.id))) continue
+      // 一度でもアーカイブされたもの（人が閉じた・新しい行で戻った）は人の判断を上書きしない
+      if (s.meta?.archived_at || s.waiting || s.terminal || (s.last_kind !== 'turn' && s.last_kind !== 'idle')) continue
+      if (launching.has(s.id) || run.running(s.id) || mcpBusy(s.id) || queue.size(s.id) > 0 || failedReply(s.id)) continue
+      if (await prClosedArchived.has(s.id)) continue
       const at = new Date().toISOString()
       await prClosedArchived.add(s.id).catch(() => {})
-      // 前にアーカイブされて新しい行で戻ったものは、時刻を今にして閉じ直す（前の写しは捨てる）
-      await metaStore.update(s.id, ({ archive_snapshot: _old, ...m }) => ({ ...m, archived_at: at })).catch(() => {})
+      await metaStore.update(s.id, (m) => (m.archived_at ? m : { ...m, archived_at: at })).catch(() => {})
       s.meta = { ...s.meta, archived_at: at }
       s.archived = true
       keys.push(`${s.id}:archived`)
@@ -4237,7 +4238,14 @@ export function createApp(
     if (reason) return error(res, 400, reason)
     const { sessions } = await store.sessions(days)
     if (!sessions.some((s) => s.id === id)) return error(res, 404, 'session not found in window')
-    const saved = await metaStore.update(id, (current) => mergeMeta(current, body).meta)
+    let unarchived = false
+    const saved = await metaStore.update(id, (current) => {
+      const next = mergeMeta(current, body).meta
+      unarchived = Boolean(current.archived_at) && !next.archived_at
+      return next
+    })
+    // 人がアーカイブから戻したものは、PR が閉じていても自動では閉じ直さない（#937）
+    if (unarchived) await prClosedArchived.add(id).catch(() => {})
     const payload: SessionMetaResponse = { id, meta: saved ?? {} }
     return json(res, payload)
   }

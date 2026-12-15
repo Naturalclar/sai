@@ -13,6 +13,7 @@ import { FeedStore } from './rows/store.ts'
 import { localDate } from './rows/aggregate.ts'
 import { row } from './rows/aggregate.test.ts'
 import { NoPrs, type RefState } from './git/prs.ts'
+import { META_FILE, MetaStore } from './meta/meta.ts'
 
 class FakePrs extends NoPrs {
   override readonly available = true as unknown as false
@@ -44,10 +45,17 @@ before(async () => {
     brief('B-open', 'https://github.com/o/known/pull/2', 2),
     brief('B-closed', 'https://github.com/o/known/pull/3', 3),
     brief('B-unknown', 'https://github.com/x/unknown/pull/4', 4),
+    // 人がアーカイブした（あとで人が戻す）・アーカイブのあとに新しい行で戻った。どちらもマージ済みの PR
+    brief('B-human', 'https://github.com/o/known/pull/1', 6),
+    brief('B-returned', 'https://github.com/o/known/pull/1', 7),
     // ふつうの作業のセッションで、あとから人が /brief-pr を打った（最初の指示ではない）
     row(new Date(now.getTime() - 5 * 60_000), 'D-later', { repo: 'kb', cwd: dir, project: 'o/kb', remote: 'https://github.com/o/kb', text: '作り物の返答', user_text: '/brief-pr https://github.com/o/known/pull/1', first_user_text: '作り物の依頼' }),
   ]
   await writeFile(join(feedDir, `${localDate(now.toISOString())}.jsonl`), rows.map((r) => JSON.stringify(r)).join('\n') + '\n')
+  const old = new Date(now.getTime() - 60 * 60_000).toISOString()
+  const metaStore = new MetaStore(join(feedDir, META_FILE))
+  await metaStore.update(`B-returned@kb`, (m) => ({ ...m, archived_at: old }))
+  await metaStore.update(`B-human@kb`, (m) => ({ ...m, archived_at: now.toISOString() }))
   prs.states.set('o/known#1', { kind: 'pr', closed_at: '2026-12-01T00:00:00Z', open: false })
   prs.states.set('o/known#2', { kind: 'pr', closed_at: '', open: true })
   prs.states.set('o/known#3', { kind: 'pr', closed_at: '', open: false })
@@ -96,4 +104,20 @@ test('一覧は gh を待たない。裏で引いた状態を次から載せ、�
   assert.deepEqual(byPrefix(after2, 'B-merged')?.pr_state, { repo: 'o/known', number: 1, state: 'merged' }, '外したものに重ねない（一覧に残る）')
   assert.equal(byPrefix(await list(), 'B-merged')?.pr_state?.state, 'merged')
   assert.equal(prs.asked.filter((a) => a === 'o/known#1').length, 1, '閉じたものは引き直さない')
+})
+
+test('人がアーカイブしたもの・戻ってきたものは、PR が閉じていても自動では閉じ直さない（#937）', async () => {
+  await list()
+  for (let i = 0; i < 50 && !byPrefix(await list(), 'B-returned')?.pr_state; i++) await new Promise((r) => setTimeout(r, 10))
+  const now = await list()
+  assert.equal(byPrefix(now, 'B-returned')?.pr_state?.state, 'merged', '状態は載る')
+  assert.ok(byPrefix(now, 'B-returned'), 'アーカイブから戻ったものは閉じ直さない')
+  // 人が閉じていたものを人が戻したら、そのまま一覧に残る
+  const id = byPrefix(await list(true), 'B-human')!.id
+  await fetch(`${base}/api/sessions/${encodeURIComponent(id)}/meta`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived_at: '' }) })
+  await list()
+  for (let i = 0; i < 50 && !byPrefix(await list(), 'B-human')?.pr_state; i++) await new Promise((r) => setTimeout(r, 10))
+  const after3 = await list()
+  assert.equal(byPrefix(after3, 'B-human')?.pr_state?.state, 'merged')
+  assert.ok(byPrefix(after3, 'B-human'), '人が戻したものは閉じ直さない')
 })

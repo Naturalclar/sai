@@ -86,6 +86,7 @@ C-c / SIGTERM では必ず終わる（#296。`main.ts` の `shutdown()`）。
 - ファイルの (mtime, size) が同じなら前に読んだものを使い回す。`refresh` はそれを捨てて読み直すだけ。読めない（書きかけ）ときは覚えている前の写しを返す。
 - 置き場は `TerminalDeps.reviewSnapshot`。**本物のホームを指すものを組むのは `main.ts` だけ**で、`createApp` の既定（`new ReviewSnapshot('')`）は読まずに理由だけ返す（テストは一時フォルダ）。
 - 日時（`observed_at` / `updated_at`）は ISO 8601 の形と 40 字までで見る（`Date.parse` は括弧の中や文を読み飛ばすので、それだけでは長い文が通る）。`repo` は `.` だけの部分を通さない。読んだ中身も `REVIEW_SNAPSHOT_MAX_BYTES` を超えたら捨てる（stat と読むまでの間の差し替え）。壊れた写しのときに前の写しを返すときは `note` にそう書く。
+- 画面の口 `GET /api/reviews`（#933）も同じ `ReviewSnapshot` を読む（`createApp()` の中で 1 つ作って MCP の口と分け合う）。`?fresh=1` が `refresh`。写しが無いときは `observed_at: null`・空の `items`・`note` で、0 件の写し（`note` なし）と分けられる。
 
 ### 共通
 

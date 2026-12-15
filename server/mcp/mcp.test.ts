@@ -376,6 +376,20 @@ test('/mcp: sai_reviews は見張りの写しを読んで JSON で返す。無�
   const got = JSON.parse(r.text) as { items: { repo: string; author: string | null; category: string }[]; observed_at: string }
   assert.equal(got.observed_at, '2026-12-15T08:26:00Z')
   assert.deepEqual([got.items[0]!.repo, got.items[0]!.author, got.items[0]!.category], ['owner-a/repo-a', null, 'work'])
+
+  // 画面の口（#933）も同じ写しを同じ形で返す。読むだけ
+  const web = await fetch(`${base}/api/reviews`)
+  assert.equal(web.status, 200)
+  const view = (await web.json()) as { items: unknown[]; observed_at: string; source: string }
+  assert.deepEqual([view.observed_at, view.source, view.items], [got.observed_at, 'gh-review-watch', got.items])
+  await writeFile(path, JSON.stringify({ v: 1, observed_at: '2026-12-15T09:26:00Z', items: [] }))
+  const fresh = (await (await fetch(`${base}/api/reviews?fresh=1`)).json()) as { items: unknown[]; observed_at: string; note?: string }
+  assert.deepEqual([fresh.observed_at, fresh.items, fresh.note], ['2026-12-15T09:26:00Z', [], undefined], 'fresh=1 で読み直す。空の一覧は理由を付けない（写しが無いのと分ける）')
+  await rm(path)
+  const gone = (await (await fetch(`${base}/api/reviews?fresh=1`)).json()) as { items: unknown[]; note?: string }
+  assert.deepEqual(gone.items, [])
+  assert.ok(gone.note, '写しが無ければ理由が付く')
+  assert.equal((await fetch(`${base}/api/reviews`, { method: 'POST' })).status, 405, '読むだけ')
 })
 
 test('/manager（#323 / #565）: .mcp.json の sai-read はループバックの /mcp を既定のポートで指し、スキルが名指しするのはループバックで見えるツール、許可に書くのは読むツールだけ', async () => {

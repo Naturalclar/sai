@@ -374,7 +374,7 @@ export class GhPrs implements PrBrowser {
     return parents
   }
 
-  /** 閉じた（マージされた・マージせずに閉じた。#937）ものは変わらないので捨てない。開いている・引けなかったことは一覧と同じ間だけ覚える */
+  /** 閉じた（マージされた）ものは変わらないので捨てない（マージせずに閉じた PR は開き直せるので覚えたままにしない。#937 のレビュー）。開いている・引けなかったことは一覧と同じ間だけ覚える */
   private readonly refs = new Map<string, { at: number; state: Promise<RefState | null> }>()
 
   refState(repo: string, number: number): Promise<RefState | null> {
@@ -388,7 +388,7 @@ export class GhPrs implements PrBrowser {
     const entry = { at: Date.now(), state }
     this.refs.set(key, entry)
     void state.then((got) => {
-      if (got && !got.open && this.refs.get(key) === entry) entry.at = Infinity
+      if (got?.closed_at && this.refs.get(key) === entry) entry.at = Infinity
     })
     while (this.refs.size > PARENTS_KEEP) this.refs.delete(this.refs.keys().next().value as string)
     return state

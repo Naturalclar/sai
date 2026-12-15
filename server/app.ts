@@ -1450,13 +1450,17 @@ export function createApp(
   /**
    * 担当の PR の状態を一覧の行に載せ（#937。いまは最初の指示が `/brief-pr <PR の URL>` のセッションだけ）、閉じた PR の
    * セッションはアーカイブする。引くのは**記録で知っているリポジトリの PR だけ**（`knownRepos()`。任意の名前を `gh` に渡さない）。
-   * アーカイブするのは、アーカイブされていない・この仕組みで一度もアーカイブしていない（人が外したものに重ねない）・回っていない・
-   * リポジトリごとの解説のセッション（#926）でないものだけ。
+   * 担当の PR は**セッションの最初の指示**（行の `first_user_text`。題名は最後に打った文なので使わない）から読む。
+   * アーカイブ済みのセッションは引かない（引き直しが履歴の長さで増えないように）。
+   * アーカイブするのは、この仕組みで一度もアーカイブしていない（人が外したものに重ねない）・リポジトリごとの解説のセッション（#926）でない・
+   * このマシンの・何も待っていない（回っていない・預かりが無い・人を待っていない・端末で開いていない・最後の行がターン完了か入力待ち）ものだけ。
    * 返すのは rev に混ぜる鍵（載せた状態と、引いた結果の版）
    */
-  const applyPrStates = async (built: SessionSummary[]): Promise<string> => {
+  const applyPrStates = async (built: SessionSummary[], rows: readonly FeedRow[]): Promise<string> => {
     if (!prs.available || !prs.refState) return ''
-    const wanted = built.map((s) => ({ s, ref: briefPrRef(s.title_full) })).filter((x) => x.ref)
+    const firstText = new Map<string, string>()
+    for (const r of rows) if (r.first_user_text) firstText.set(entityId(r.session ?? '', r.repo ?? '', String(r.ts ?? '')), r.first_user_text)
+    const wanted = built.filter((s) => !s.archived).map((s) => ({ s, ref: briefPrRef(firstText.get(s.id) ?? '') })).filter((x) => x.ref)
     if (wanted.length === 0) return ''
     const known = knownRepos(await fillRepo(projects, (await store.sessions(PRS_REPO_DAYS)).sessions))
     const shared = await explainSessions.sessionIds()
@@ -1468,12 +1472,14 @@ export function createApp(
       if (!state) continue
       s.pr_state = { repo, number: ref!.number, state }
       keys.push(`${s.id}:${state}`)
-      if (state === 'open' || s.meta?.archived_at || shared.has(s.id)) continue
-      if (launching.has(s.id) || run.running(s.id) || mcpBusy(s.id) || (await prClosedArchived.has(s.id))) continue
+      if (state === 'open' || shared.has(s.id) || isRemoteHost(s.host, selfHost())) continue
+      if (s.waiting || s.terminal || (s.last_kind !== 'turn' && s.last_kind !== 'idle')) continue
+      if (launching.has(s.id) || run.running(s.id) || mcpBusy(s.id) || queue.size(s.id) > 0 || (await prClosedArchived.has(s.id))) continue
       const at = new Date().toISOString()
       await prClosedArchived.add(s.id).catch(() => {})
-      await metaStore.update(s.id, (m) => (m.archived_at ? m : { ...m, archived_at: at })).catch(() => {})
-      s.meta = { ...s.meta, archived_at: s.meta?.archived_at ?? at }
+      // 前にアーカイブされて新しい行で戻ったものは、時刻を今にして閉じ直す（前の写しは捨てる）
+      await metaStore.update(s.id, ({ archive_snapshot: _old, ...m }) => ({ ...m, archived_at: at })).catch(() => {})
+      s.meta = { ...s.meta, archived_at: at }
       s.archived = true
       keys.push(`${s.id}:archived`)
     }
@@ -1630,7 +1636,7 @@ export function createApp(
         unset.push(`${id}:${number}:${blocked ? 1 : 0}`)
       }
     }
-    const prKey = await applyPrStates(built)
+    const prKey = await applyPrStates(built, rows)
     return { rev: `${rev}-${meta.rev}-${icons.rev}-${reads.rev}-${[...live].map(([id, d]) => `${id}:${d.at}`).join(',')}-${built.filter((b) => b.start_draft).map((b) => `${b.id}:${b.start_draft!.at}`).join(',')}-${missing.join(',')}-${unset.join(',')}-${shown.key}-${evidence.rev}-${prKey}`, sessions: built }
   }
 

@@ -3,7 +3,7 @@
 // - 引く形は `PrBrowser.refState()`（`gh api -X GET repos/<repo>/issues/<n>`）の 1 本だけ。新しい `gh` の形は足さない
 // - 呼ぶ側は**記録で知っているリポジトリの PR だけ**を渡す（任意の名前を `gh` に渡さない）
 // - 3 秒のポーリングから呼ぶので**待たない**: `peek()` は前に引いた状態を返し、要るものだけを裏の列に積む。列は 1 本ずつ
-// - 閉じた（マージ済み・クローズ済み）状態は変わらないので覚えたまま。open と引けなかったことは `PR_STATE_RECHECK_MS` ごとに引き直す
+// - マージ済みは変わらないので覚えたまま。open・クローズ済み（開き直せる）・引けなかったことは `PR_STATE_RECHECK_MS` ごとに引き直す
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import type { PrStateName } from '../../shared/types.ts'
 import { isPrNumber, isRepoName } from '../../shared/prs.ts'
@@ -52,7 +52,8 @@ export class PrStates {
   peek(repo: string, number: number): PrStateName | null | undefined {
     const key = `${repo.toLowerCase()}#${number}`
     const hit = this.entries.get(key)
-    const settled = hit?.state === 'merged' || hit?.state === 'closed'
+    // マージ済みだけが変わらない（マージせずに閉じた PR は開き直せる）
+    const settled = hit?.state === 'merged'
     if (!settled && (!hit || this.now() - hit.at >= PR_STATE_RECHECK_MS)) this.enqueue(key, repo, number)
     return hit?.state
   }

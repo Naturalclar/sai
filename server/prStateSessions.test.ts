@@ -44,6 +44,8 @@ before(async () => {
     brief('B-open', 'https://github.com/o/known/pull/2', 2),
     brief('B-closed', 'https://github.com/o/known/pull/3', 3),
     brief('B-unknown', 'https://github.com/x/unknown/pull/4', 4),
+    // ふつうの作業のセッションで、あとから人が /brief-pr を打った（最初の指示ではない）
+    row(new Date(now.getTime() - 5 * 60_000), 'D-later', { repo: 'kb', cwd: dir, project: 'o/kb', remote: 'https://github.com/o/kb', text: '作り物の返答', user_text: '/brief-pr https://github.com/o/known/pull/1', first_user_text: '作り物の依頼' }),
   ]
   await writeFile(join(feedDir, `${localDate(now.toISOString())}.jsonl`), rows.map((r) => JSON.stringify(r)).join('\n') + '\n')
   prs.states.set('o/known#1', { kind: 'pr', closed_at: '2026-12-01T00:00:00Z', open: false })
@@ -80,14 +82,18 @@ test('一覧は gh を待たない。裏で引いた状態を次から載せ、�
   assert.equal(byPrefix(next, 'B-unknown')?.pr_state, undefined)
   assert.ok(byPrefix(next, 'B-unknown'), '状態が分からないものは触らない')
   assert.ok(!prs.asked.some((a) => a.startsWith('x/unknown')), '記録で知らないリポジトリは gh に渡さない')
+  const later = byPrefix(next, 'D-later')
+  assert.ok(later, 'あとから /brief-pr を打ったふつうのセッションはアーカイブしない')
+  assert.equal(later?.pr_state, undefined, '担当の PR は最初の指示から読む')
   const archived = await list(true)
-  assert.deepEqual(byPrefix(archived, 'B-merged')?.pr_state, { repo: 'o/known', number: 1, state: 'merged' })
-  assert.equal(byPrefix(archived, 'B-closed')?.pr_state?.state, 'closed')
+  assert.ok(byPrefix(archived, 'B-merged'), 'アーカイブ済みに入る')
+  assert.ok(byPrefix(archived, 'B-closed'))
+  assert.equal(byPrefix(archived, 'B-merged')?.pr_state, undefined, 'アーカイブ済みのセッションは引かない')
   // 人がアーカイブを外したら、もう一度はアーカイブしない
   const id = byPrefix(archived, 'B-merged')!.id
   await fetch(`${base}/api/sessions/${encodeURIComponent(id)}/meta`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived_at: '' }) })
   const after2 = await list()
-  assert.equal(byPrefix(after2, 'B-merged')?.pr_state?.state, 'merged', '外したものに重ねない（一覧に残る）')
+  assert.deepEqual(byPrefix(after2, 'B-merged')?.pr_state, { repo: 'o/known', number: 1, state: 'merged' }, '外したものに重ねない（一覧に残る）')
   assert.equal(byPrefix(await list(), 'B-merged')?.pr_state?.state, 'merged')
   assert.equal(prs.asked.filter((a) => a === 'o/known#1').length, 1, '閉じたものは引き直さない')
 })

@@ -54,6 +54,11 @@ export interface AgentInboxEntry {
   completed_at: string | null
   text: string | null
   error: string | null
+  /**
+   * `ack` で受け取りにしてよいか。返答あり（`done`）と、理由の分かる失敗だけ。返答待ちと、生きていないと見えただけの失敗
+   * （`AGENT_GONE_TEXT`。あとで返答が来ると返答ありに戻る）は false
+   */
+  ackable: boolean
 }
 /** `overlap`（#564）の材料を覚える時間 */
 export const CHANGED_PATHS_TTL_MS = 30_000
@@ -750,10 +755,14 @@ export function createAgentRoutes(ctx: AgentRoutesContext) {
       const base = { message_id: m.message_id, to: m.to, sent_at: m.since, status }
       if (status === 'done') {
         const row = replyOf(rows, m.to, m.message_id)
-        return { ...base, completed_at: row ? String(row.ts ?? '') || null : null, text: row ? clipReply(row.text ?? '') : null, error: null }
+        return { ...base, completed_at: row ? String(row.ts ?? '') || null : null, text: row ? clipReply(row.text ?? '') : null, error: null, ackable: true }
       }
-      if (status === 'failed') return { ...base, completed_at: null, text: null, error: agentFailure(m) || AGENT_GONE_TEXT }
-      return { ...base, completed_at: null, text: null, error: null }
+      if (status === 'failed') {
+        // 生きていないと見えただけの失敗は、あとで返答の行が来ると返答ありに戻る（`agentStatuses()`）ので、受け取りにはさせない
+        const reason = agentFailure(m)
+        return { ...base, completed_at: null, text: null, error: reason || AGENT_GONE_TEXT, ackable: !!reason }
+      }
+      return { ...base, completed_at: null, text: null, error: null, ackable: false }
     })
   }
   /** 送ったメッセージが失敗した・止まったなら、その理由（まだなら空）。返答があるかは見ない（呼び出し側が先に見る） */

@@ -414,7 +414,7 @@ test('/mcp: sai_send は見出し付きで相手のターンを起動し、sai_w
 })
 
 test('/mcp: sai_inbox は送った本人の、まだ受け取っていない返答を JSON で返す。読むだけでは受け取ったことにせず、ack と sai_wait で受け取る（#929）', async () => {
-  type Inbox = { acked: string[]; more: boolean; items: { message_id: string; to: { id: string; name: string | null }; sent_at: string; status: string; completed_at: string | null; text: string | null; error: string | null }[] }
+  type Inbox = { acked: string[]; more: boolean; items: { message_id: string; to: { id: string; name: string | null }; sent_at: string; status: string; completed_at: string | null; text: string | null; error: string | null; ackable: boolean }[] }
   const inbox = async (args: Record<string, unknown>, headers: Record<string, string>) => {
     const r = await call('sai_inbox', args, headers)
     assert.equal(r.isError, undefined, r.text)
@@ -432,6 +432,7 @@ test('/mcp: sai_inbox は送った本人の、まだ受け取っていない返�
   assert.equal(got.items[0]!.to.id, 'B1@r')
   assert.equal(typeof got.items[0]!.to.name, 'string', '名前は sai_sessions と同じ呼び名（表示名 → 題名 → id）')
   assert.equal(got.items[0]!.completed_at, null)
+  assert.equal(got.items[0]!.ackable, false, '返答待ちは受け取りにできない')
   assert.ok(!JSON.stringify(got).includes(others), 'ほかの送り元のメッセージは返さない')
   assert.deepEqual((await inbox({}, OTHER)).items.map((i) => i.message_id), [others])
 
@@ -444,6 +445,7 @@ test('/mcp: sai_inbox は送った本人の、まだ受け取っていない返�
     assert.equal(done.status, 'done')
     assert.equal(done.text, '受け箱の返答')
     assert.ok(done.completed_at)
+    assert.equal(done.ackable, true)
   }
   assert.ok(!JSON.stringify(got).includes('ほかの人への返答'), 'ほかの送り元の返答は返さない')
   const saved = JSON.parse(await readFile(join(dir, 'agent-messages.json'), 'utf-8')) as { messages: { message_id: string; handed_at?: string }[] }
@@ -451,14 +453,20 @@ test('/mcp: sai_inbox は送った本人の、まだ受け取っていない返�
 
   // since・limit
   assert.equal((await inbox({ since: new Date(Date.now() + 60_000).toISOString() }, INBOX)).items.length, 0)
-  const one = await inbox({ limit: 1 }, INBOX)
-  assert.deepEqual([one.items.length, one.more], [1, true])
+  // 受け取れるもの（返答あり）を先に並べてから切る（返答待ちが溜まっても後の返答が隠れない）
+  const third = idOf((await call('sai_send', { to: 'B1@r', text: '受け箱 3' }, INBOX)).text)
+  await appendFile(feedFile, JSON.stringify(row(new Date(), 'B1', { repo: 'r', cwd: work, project: 'o/r', user_text: deliveredFromTailnet('inbox@example.com', third, '受け箱 3'), text: '3 つめの返答' })) + '\n')
+  assert.deepEqual((await inbox({}, INBOX)).items.map((i) => i.message_id), [first, third, second], '返答待ちの 2 は、後に送った 3 の返答より後ろ')
+  const two = await inbox({ limit: 2 }, INBOX)
+  assert.deepEqual([two.items.map((i) => i.message_id), two.more], [[first, third], true])
   assert.equal((await call('sai_inbox', { since: 'きのう' }, INBOX)).isError, true)
+  assert.equal((await call('sai_inbox', { since: 123 }, INBOX)).isError, true, '文字列でない since を黙って全部にしない')
 
   // ack: 自分の、返答の決まったものだけ。ほかの人の id・返答待ちは受け取りにしない
   got = await inbox({ ack: [first, second, others] }, INBOX)
   assert.deepEqual(got.acked, [first])
-  assert.deepEqual(got.items.map((i) => i.message_id), [second])
+  assert.deepEqual(got.items.map((i) => i.message_id), [third, second])
+  assert.deepEqual((await inbox({ ack: [third] }, INBOX)).items.map((i) => i.message_id), [second])
   assert.deepEqual((await inbox({}, OTHER)).items.map((i) => i.message_id), [others], 'ほかの人の分は ack で消えない')
 
   // sai_wait で受け取った分も消える（今までどおり）

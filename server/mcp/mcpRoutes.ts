@@ -22,6 +22,7 @@ import {
   SEND_TO_ARG,
   sendHow,
   sessionLabel,
+  replierName,
   splitHandedReplies,
   targetRefusal,
   tokensLabel,
@@ -373,19 +374,20 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
     {
       name: 'sai_inbox',
       scope: 'send',
-      description: `あなたが sai_send で送ったメッセージのうち、まだ受け取っていないもの（返答待ち pending・返答あり done・失敗 failed）を JSON で返す（#929）。**ターンを終える前や、前のターンで送った分を確かめるときに呼ぶ**。読むだけでは受け取ったことにならない（落ちても取り直せる）。受け取ったら ack に message_id を渡すか sai_wait で受け取る。送った本人の分だけ（ほかの呼び出し元の分は見えない）。古い順に limit 件（既定 ${MCP_INBOX_DEFAULT}、最大 ${MCP_INBOX_MAX}）。本文は sai_wait と同じ長さで切る`,
+      description: `あなたが sai_send で送ったメッセージのうち、まだ受け取っていないもの（返答待ち pending・返答あり done・失敗 failed）を JSON で返す（#929）。**ターンを終える前や、前のターンで送った分を確かめるときに呼ぶ**。読むだけでは受け取ったことにならない（落ちても取り直せる）。受け取ったら ack に message_id を渡すか sai_wait で受け取る。送った本人の分だけ（ほかの呼び出し元の分は見えない）。受け取れるもの（done / failed）を先に、それぞれ古い順に limit 件（既定 ${MCP_INBOX_DEFAULT}、最大 ${MCP_INBOX_MAX}）。本文は sai_wait と同じ長さで切る`,
       inputSchema: {
         type: 'object',
         properties: {
           since: { type: 'string', description: 'ISO の時刻。送った時刻がこれ以降のものだけ（省略時は受け取っていない全部）' },
-          limit: { type: 'number', description: `返す件数（既定 ${MCP_INBOX_DEFAULT}、最大 ${MCP_INBOX_MAX}）` },
-          ack: { type: 'array', items: { type: 'string' }, description: '受け取ったことにする message_id（自分が送った、done / failed のものだけ。返す一覧からは除く）' },
+          limit: { type: 'number', description: `返す件数（既定 ${MCP_INBOX_DEFAULT}、最大 ${MCP_INBOX_MAX}）。more: true なら、受け取ったものを ack してからもう一度呼ぶと続きが出る` },
+          ack: { type: 'array', items: { type: 'string' }, description: '受け取ったことにする message_id（自分が送った、ackable: true のものだけ。返す一覧からは除く。返答待ちと、届いたか分からないだけの失敗は受け取りにできない）' },
         },
       },
       run: async (args) => {
         // 本人確認は sai_wait と同じ鍵。1 人に決められない呼び出し元（ループバック・名前の無いタグ付きの端末）には一覧を返さない
         if (!access.identified) return textResult('呼び出し元を 1 人に決められないので、受け箱は返せません（tailnet のユーザーか、名前のあるタグ付きの端末から呼んでください）', true)
         const from = mcpFrom(access)
+        if (args.since !== undefined && typeof args.since !== 'string') return textResult('since は ISO の時刻（文字列）で渡してください', true)
         const sinceRaw = mcpStr(args.since)
         const since = sinceRaw ? Date.parse(sinceRaw) : 0
         if (sinceRaw && !Number.isFinite(since)) return textResult('since は ISO の時刻で渡してください', true)
@@ -395,16 +397,19 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
         if (ackIds.length > 0) {
           const mine = ackIds.map((id) => agents.get(id)).filter((m): m is NonNullable<typeof m> => !!m && m.from === from && !m.handed_at)
           const settled = await agentInbox(mine)
-          acked = settled.filter((e) => e.status !== 'pending').map((e) => e.message_id)
+          acked = settled.filter((e) => e.ackable).map((e) => e.message_id)
           agents.handed(acked)
         }
-        const open = agents.unhanded(from, since)
-        const page = open.slice(0, limit)
-        const entries = await agentInbox(page)
-        const { sessions } = await sessionsWithMeta(QUEUE_DAYS)
-        const names = new Map(sessions.map((s) => [s.id, sessionLabel(s)] as const))
-        const items = entries.map((e) => ({ message_id: e.message_id, to: { id: e.to, name: names.get(e.to) ?? null }, sent_at: e.sent_at, status: e.status, completed_at: e.completed_at, text: e.text, error: e.error }))
-        return textResult(JSON.stringify({ observed_at: new Date().toISOString(), acked, items, more: open.length > page.length }))
+        // 状態は受け取っていない全部（送り元ごとに多くても AGENT_MESSAGES_KEEP 件）で引き、受け取れるもの（返答あり・失敗）を先に、
+        // それぞれ古い順に並べてから切る（返答待ちが limit 件を超えて溜まっても、後から来た返答が隠れない）
+        const all = await agentInbox(agents.unhanded(from, since))
+        const ordered = [...all.filter((e) => e.status !== 'pending'), ...all.filter((e) => e.status === 'pending')]
+        const page = ordered.slice(0, limit)
+        const { sessions } = page.length > 0 ? await sessionsWithMeta(QUEUE_DAYS) : { sessions: [] }
+        // 呼び名は返答の塊と同じ replierName()（届けた見出しが題名になった相手は #<リポジトリ>）
+        const names = new Map(sessions.map((s) => [s.id, replierName(s)] as const))
+        const items = page.map((e) => ({ message_id: e.message_id, to: { id: e.to, name: names.get(e.to) ?? null }, sent_at: e.sent_at, status: e.status, completed_at: e.completed_at, text: e.text, error: e.error, ackable: e.ackable }))
+        return textResult(JSON.stringify({ observed_at: new Date().toISOString(), acked, items, more: ordered.length > page.length }))
       },
     },
     {

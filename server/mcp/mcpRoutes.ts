@@ -22,6 +22,7 @@ import {
   SEND_TO_ARG,
   sendHow,
   sessionLabel,
+  replierName,
   splitHandedReplies,
   targetRefusal,
   tokensLabel,
@@ -55,7 +56,7 @@ import { splitArgs } from '../reply/runner.ts'
 /** 回数の枠は持ち主の `createApp()` が作ったものを足して渡す */
 export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }) {
   const { store, typed, run, queue, agents, progress, codexApp, opencodeApp, settingsStore, suggestionStore, usageStore, seenContext, mcpLimiter, loopNow } = ctx
-  const { launch, sessionsWithMeta, rowsNow, settleWaiting, approvalsNow, holdingsOf, startAskRefusal, agentResult, messageCompactOf, readJson, selfUrl } = ctx
+  const { launch, sessionsWithMeta, rowsNow, settleWaiting, approvalsNow, holdingsOf, startAskRefusal, agentResult, agentInbox, messageCompactOf, readJson, selfUrl } = ctx
 
   /** sai_sessions が見る日数 */
   const MCP_LIST_DAYS = 7
@@ -64,6 +65,9 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
    * まだならエージェントにもう一度呼ばせる（stdio の sai_wait は最長 30 分繰り返すが、HTTP は間に Serve がいる）
    */
   const MCP_WAIT_DEFAULT_S = 60
+  /** sai_inbox の件数（#929） */
+  const MCP_INBOX_DEFAULT = 20
+  const MCP_INBOX_MAX = 50
   const MCP_WAIT_MAX_S = 120
   const MAX_MCP_BYTES = 256 * 1024
   /** tailnet の MCP から来たメッセージの送り元（sai_wait で本人を確かめる鍵）。セッションの id と混ざらない形 */
@@ -347,7 +351,7 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
     {
       name: 'sai_wait',
       scope: 'send',
-      description: `sai_send で送ったメッセージへの返答を待って受け取る（最大 ${MCP_WAIT_MAX_S} 秒。まだならもう一度呼ぶ）`,
+      description: `sai_send で送ったメッセージへの返答を待って受け取る（最大 ${MCP_WAIT_MAX_S} 秒。まだならもう一度呼ぶ）。前のターンで送った分は sai_inbox で一覧できる`,
       inputSchema: {
         type: 'object',
         properties: { message_id: { type: 'string' }, wait_seconds: { type: 'number', description: `待つ秒数（既定 ${MCP_WAIT_DEFAULT_S}、最大 ${MCP_WAIT_MAX_S}）` } },
@@ -365,6 +369,48 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
           if (Date.now() >= until) return textResult('まだ返答がありません。あとでもう一度 sai_wait を呼んでください')
           await new Promise((r) => setTimeout(r, AGENT_POLL_MS))
         }
+      },
+    },
+    {
+      name: 'sai_inbox',
+      scope: 'send',
+      description: `あなたが sai_send で送ったメッセージのうち、まだ受け取っていないもの（返答待ち pending・返答あり done・失敗 failed）を JSON で返す（#929）。**ターンを終える前や、前のターンで送った分を確かめるときに呼ぶ**。読むだけでは受け取ったことにならない（落ちても取り直せる）。受け取ったら ack に message_id を渡すか sai_wait で受け取る。送った本人の分だけ（ほかの呼び出し元の分は見えない）。受け取れるもの（ackable: true）を先に、それぞれ古い順に limit 件（既定 ${MCP_INBOX_DEFAULT}、最大 ${MCP_INBOX_MAX}）。本文は sai_wait と同じ長さで切る`,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          since: { type: 'string', description: 'ISO の時刻。送った時刻がこれ以降のものだけ（省略時は受け取っていない全部）' },
+          limit: { type: 'number', description: `返す件数（既定 ${MCP_INBOX_DEFAULT}、最大 ${MCP_INBOX_MAX}）。more: true なら、受け取ったものを ack してからもう一度呼ぶと続きが出る` },
+          ack: { type: 'array', items: { type: 'string' }, description: '受け取ったことにする message_id（自分が送った、ackable: true のものだけ。返す一覧からは除く。返答待ちと、届いたか分からないだけの失敗は受け取りにできない）' },
+        },
+      },
+      run: async (args) => {
+        // 本人確認は sai_wait と同じ鍵。1 人に決められない呼び出し元（ループバック・名前の無いタグ付きの端末）には一覧を返さない
+        if (!access.identified) return textResult('呼び出し元を 1 人に決められないので、受け箱は返せません（tailnet のユーザーか、名前のあるタグ付きの端末から呼んでください）', true)
+        const from = mcpFrom(access)
+        if (args.since !== undefined && typeof args.since !== 'string') return textResult('since は ISO の時刻（文字列）で渡してください', true)
+        const sinceRaw = mcpStr(args.since)
+        const since = sinceRaw ? Date.parse(sinceRaw) : 0
+        if (sinceRaw && !Number.isFinite(since)) return textResult('since は ISO の時刻で渡してください', true)
+        const limit = mcpNum(args.limit, MCP_INBOX_DEFAULT, 1, MCP_INBOX_MAX)
+        const ackIds = Array.isArray(args.ack) ? args.ack.filter((v): v is string => typeof v === 'string').slice(0, MCP_INBOX_MAX) : []
+        let acked: string[] = []
+        if (ackIds.length > 0) {
+          const mine = ackIds.map((id) => agents.get(id)).filter((m): m is NonNullable<typeof m> => !!m && m.from === from && !m.handed_at)
+          const settled = await agentInbox(mine)
+          acked = settled.filter((e) => e.ackable).map((e) => e.message_id)
+          agents.handed(acked)
+        }
+        // 状態は受け取っていない全部（送り元ごとに多くても AGENT_MESSAGES_KEEP 件）で引き、受け取れるもの（返答あり・失敗）を先に、
+        // それぞれ古い順に並べてから切る（返答待ちが limit 件を超えて溜まっても、後から来た返答が隠れない）
+        const all = await agentInbox(agents.unhanded(from, since))
+        // 分けるのは ackable で（受け取れない失敗が先頭を占め続けて、後の返答を隠さない）
+        const ordered = [...all.filter((e) => e.ackable), ...all.filter((e) => !e.ackable)]
+        const page = ordered.slice(0, limit)
+        const { sessions } = page.length > 0 ? await sessionsWithMeta(QUEUE_DAYS) : { sessions: [] }
+        // 呼び名は返答の塊と同じ replierName()（届けた見出しが題名になった相手は #<リポジトリ>）
+        const names = new Map(sessions.map((s) => [s.id, replierName(s)] as const))
+        const items = page.map((e) => ({ message_id: e.message_id, to: { id: e.to, name: names.get(e.to) ?? null }, sent_at: e.sent_at, status: e.status, completed_at: e.completed_at, text: e.text, error: e.error, ackable: e.ackable }))
+        return textResult(JSON.stringify({ observed_at: new Date().toISOString(), acked, items, more: ordered.length > page.length }))
       },
     },
     {

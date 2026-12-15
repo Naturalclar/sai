@@ -227,6 +227,14 @@
 - 前の断りはいまのメタだけを見ていた。`sai_start`（#896）と同じく、回っているターンを起こしたときのモードと `SAI_CLAUDE_ARGS` も見るようにした（メタを戻しても、回っているターンのあとに預かりが回るとそのモードのままになるため）。
 - 判定は `modeRefusesMcpSend()` を新しく作り、ループ・待ちの `modeSkipsRules()` と `sai_start` の `modeRefusesStartDraft()` の線は変えていない。1 ホップの制限・`McpSendLimiter`・`usageRefusal()` / `budgetRefusal()`・`--max-budget-usd`・返答の対応もそのまま。
 
+### 使用率をまとめて返す `sai_usage` を `read` に足した（#927）
+
+- tailnet の別のエージェントが使用率のダッシュボードを作るため、Claude / Codex / Grok の枠とセッションの数を機械可読で 1 回で取れる口が要った。画面の `GET /api/usage` は REST でタグ付きの端末からは呼べず、Grok とセッションの数も持たない。
+- 使用率は会話の中身でも認証情報でもないので、新しい scope は作らず `read` にした。返す形は呼ぶ側の案のまま（`providers` の下に `windows`・`sessions`・`source`・`observed_at`）。
+- `refresh: true` で app-server を起こすかは、#832 の「起こすのは人が押したときだけ」を変えないため、繋いでいるときだけ聞く形にした。定期的に呼ばれる口から起こすと、人が触っていないのに app-server が立ち上がる。
+- Grok は `grok usage` を調べたが、引数にセッション ID を取り、そのセッションのトークンと費用を返すだけで口座の枠ではなかった（`--json` も無い）。SAI は API を叩かないので `windows: null` と理由にした。
+- セッションの数は、`today` を UTC でなく Asia/Tokyo の日付で切る（記録の日付と同じ）。Claude のサブエージェントの transcript は親と同じセッションなので数えない。
+
 ### 案を置く `sai_suggest` を別の範囲 `draft` にした（#565）
 
 - 前は Manager の提案をフィードで `@` から宛先を選んで貼っていた。宛先を選び直す手間と貼り間違いを減らすため、宛先の入力欄に「案」として置けるようにした。

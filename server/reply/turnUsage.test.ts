@@ -8,6 +8,9 @@ import type { FeedRow } from '../../shared/types.ts'
 
 const usage = { model: 'claude-opus-5', input_tokens: 10, output_tokens: 39, cache_read_input_tokens: 17582, cache_creation_input_tokens: 8431, cost_usd: 0.019, duration_ms: 1297, num_turns: 1, denials: 0, is_error: false }
 
+/** 行の日付。固定の日付だと、90 日の窓（TURN_USAGE_KEEP_DAYS）を過ぎた日から落ちる（2026-12-15 に落ちた）。30 日前の UTC の日付にする */
+const DAY = new Date(Date.now() - 30 * 24 * 60 * 60_000).toISOString().slice(0, 10)
+
 test('TurnUsageLog: 1 ターン 1 行で追記する（id と時刻を足す）', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sai-turnusage-'))
   try {
@@ -44,7 +47,7 @@ test('TurnUsageLog: 起動時に読み返し、行に載せる（記録した分
     await writeFile(
       path,
       [
-        JSON.stringify({ ts: '2026-09-16T04:57:12.500Z', id: 'S@r', ...usage, output_tokens: 94 }),
+        JSON.stringify({ ts: `${DAY}T04:57:12.500Z`, id: 'S@r', ...usage, output_tokens: 94 }),
         '{壊れた行',
         JSON.stringify({ ts: old, id: 'S@r', ...usage }),
         '',
@@ -55,8 +58,8 @@ test('TurnUsageLog: 起動時に読み返し、行に載せる（記録した分
     await log.load()
     const before = log.rev()
     const rows = [
-      { ts: '2026-09-16T13:57:11+09:00', agent: 'claude', repo: 'r', branch: '', session: 'S', session_source: 'payload', cwd: '/w', event: 'Stop', text: 'ok' },
-      { ts: '2026-09-16T14:30:00+09:00', agent: 'claude', repo: 'r', branch: '', session: 'S', session_source: 'payload', cwd: '/w', event: 'Stop', text: 'まだ' },
+      { ts: `${DAY}T13:57:11+09:00`, agent: 'claude', repo: 'r', branch: '', session: 'S', session_source: 'payload', cwd: '/w', event: 'Stop', text: 'ok' },
+      { ts: `${DAY}T14:30:00+09:00`, agent: 'claude', repo: 'r', branch: '', session: 'S', session_source: 'payload', cwd: '/w', event: 'Stop', text: 'まだ' },
     ] as FeedRow[]
     // 窓の外（90 日より前）と壊れた行は読み返さない
     assert.equal(log.size, 1)
@@ -81,7 +84,7 @@ test('TurnUsageLog: 起動時に読み返し、行に載せる（記録した分
 test('TurnUsageLog: ファイルが無ければ空のまま（行はそのまま返す）', async () => {
   const log = new TurnUsageLog(join(tmpdir(), 'sai-turnusage-無いファイル', 'turn-usage.jsonl'))
   await log.load()
-  const rows = [{ ts: '2026-09-16T13:57:11+09:00', agent: 'claude', repo: 'r', branch: '', session: 'S', session_source: 'payload', cwd: '/w', event: 'Stop', text: 'ok' }] as FeedRow[]
+  const rows = [{ ts: `${DAY}T13:57:11+09:00`, agent: 'claude', repo: 'r', branch: '', session: 'S', session_source: 'payload', cwd: '/w', event: 'Stop', text: 'ok' }] as FeedRow[]
   assert.equal(log.attach(rows), rows)
 })
 
@@ -95,16 +98,16 @@ test('TurnUsageLog: 行に載せる費用は、そのターンぶん（同じセ
       [
         // 窓の外の行も「前の行」として辿る（辿らないと、窓の最初の行にそれまでの積み上げが丸ごと乗る）
         JSON.stringify({ ts: old, id: 'S@r', ...usage, cost_usd: 5 }),
-        JSON.stringify({ ts: '2026-09-16T04:57:12.500Z', id: 'S@r', ...usage, cost_usd: 7.5 }),
+        JSON.stringify({ ts: `${DAY}T04:57:12.500Z`, id: 'S@r', ...usage, cost_usd: 7.5 }),
         // 別のセッションの値は引かない
-        JSON.stringify({ ts: '2026-09-16T05:00:00.500Z', id: 'T@r', ...usage, cost_usd: 100 }),
-        JSON.stringify({ ts: '2026-09-16T05:30:01.000Z', id: 'S@r', ...usage, cost_usd: 8 }),
+        JSON.stringify({ ts: `${DAY}T05:00:00.500Z`, id: 'T@r', ...usage, cost_usd: 100 }),
+        JSON.stringify({ ts: `${DAY}T05:30:01.000Z`, id: 'S@r', ...usage, cost_usd: 8 }),
         // 費用の無い行を挟んでも、前の行の値を忘れない（忘れると次の行に積み上げが丸ごと乗る。#602 のレビュー）
-        JSON.stringify({ ts: '2026-09-16T07:00:01.000Z', id: 'Z@r', ...usage, cost_usd: 40 }),
-        JSON.stringify({ ts: '2026-09-16T07:30:01.000Z', id: 'Z@r', ...usage, cost_usd: 0 }),
-        JSON.stringify({ ts: '2026-09-16T08:00:01.000Z', id: 'Z@r', ...usage, cost_usd: 45.5 }),
+        JSON.stringify({ ts: `${DAY}T07:00:01.000Z`, id: 'Z@r', ...usage, cost_usd: 40 }),
+        JSON.stringify({ ts: `${DAY}T07:30:01.000Z`, id: 'Z@r', ...usage, cost_usd: 0 }),
+        JSON.stringify({ ts: `${DAY}T08:00:01.000Z`, id: 'Z@r', ...usage, cost_usd: 45.5 }),
         // 数え直しで下がったら、その行の値をそのまま
-        JSON.stringify({ ts: '2026-09-16T06:00:01.000Z', id: 'S@r', ...usage, cost_usd: 0.25 }),
+        JSON.stringify({ ts: `${DAY}T06:00:01.000Z`, id: 'S@r', ...usage, cost_usd: 0.25 }),
         '',
       ].join('\n'),
       'utf-8',
@@ -113,9 +116,9 @@ test('TurnUsageLog: 行に載せる費用は、そのターンぶん（同じセ
     const log = new TurnUsageLog(path, 0)
     await log.load()
     const row = (ts: string, session = 'S') => ({ ts, agent: 'claude', repo: 'r', branch: '', session, session_source: 'payload', cwd: '/w', event: 'Stop', text: 'ok' }) as FeedRow
-    const attached = log.attach([row('2026-09-16T13:57:11+09:00'), row('2026-09-16T14:00:00+09:00', 'T'), row('2026-09-16T14:30:00+09:00'), row('2026-09-16T15:00:00+09:00')])
+    const attached = log.attach([row(`${DAY}T13:57:11+09:00`), row(`${DAY}T14:00:00+09:00`, 'T'), row(`${DAY}T14:30:00+09:00`), row(`${DAY}T15:00:00+09:00`)])
     assert.deepEqual(attached.map((r) => r.usage?.cost_usd), [2.5, 100, 0.5, 0.25])
-    assert.deepEqual(log.attach([row('2026-09-16T16:00:00+09:00', 'Z'), row('2026-09-16T16:30:00+09:00', 'Z'), row('2026-09-16T17:00:00+09:00', 'Z')]).map((r) => r.usage?.cost_usd), [40, 0, 5.5])
+    assert.deepEqual(log.attach([row(`${DAY}T16:00:00+09:00`, 'Z'), row(`${DAY}T16:30:00+09:00`, 'Z'), row(`${DAY}T17:00:00+09:00`, 'Z')]).map((r) => r.usage?.cost_usd), [40, 0, 5.5])
     // 使用量の画面に渡す写し（#602）も同じ値（窓の外の行は入らない。書いた順）
     assert.deepEqual(log.turns().map((e) => [e.id, e.cost_usd]), [['S@r', 2.5], ['T@r', 100], ['S@r', 0.5], ['Z@r', 40], ['Z@r', 0], ['Z@r', 5.5], ['S@r', 0.25]])
     // 記録した分も、読み返した分の続きとして差にする

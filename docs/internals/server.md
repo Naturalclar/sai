@@ -68,6 +68,16 @@ C-c / SIGTERM では必ず終わる（#296。`main.ts` の `shutdown()`）。
 - 値を拾ってから `USAGE_STALE_MS`（30 分。Claude と同じ）を過ぎたら「古い」の印を付ける（`codexFreshness()`。#726）。チップでは、復帰時刻を過ぎた枠に重ねない（パネルの見出しの「◯ 時点 · ◯前の値」は出したまま。週のゲージがいつの値かを言う）。
 - `resetLabel()` は、過ぎた時刻を `RESET_SOON_MS`（5 分）までは「まもなく戻る」、それより前は「◯/◯ ◯:◯ に戻った」と言う（`past` を付けると直後でも「戻った」。更新待ちの脇で使う）。
 
+### tailnet の `sai_usage`（#927）
+
+- `/mcp` の読むツール `sai_usage`（`server/mcp/mcpRoutes.ts`）は、`UsageStore` の値を `server/local/usageSnapshot.ts` の `usageSnapshot()`（純粋関数）で `{ observed_at, host, providers: { claude, codex, grok } }` の形にして、JSON の文字列で返す。読み方は別に持たない。枠は `windows`（`kind` は `windowKind()`: 300 分 = `five_hour`、10080 分 = `seven_day`、ほかは `<分>m`）、Claude は上限中なら `limited`、Codex は `plan_type`。値が無ければ `windows: []`・`observed_at: null`（作らない）。戻る時刻を過ぎた値・古い値も観測時刻つきでそのまま返す（画面の `windowExpired()` は通さない）。
+- **`refresh: true` は app-server を起こさない**: `UsageStore.refresh({ spawn: false })` → `CodexLiveUsage.read(false)` → `CodexApp.readRateLimits({ spawn: false })` は、繋いでいれば `account/rateLimits/read` を聞き、繋いでいなければ `rateLimitsSeen()` を返す。起こすのは人が押す `POST /api/usage/refresh`（`spawn` の既定 true）だけのまま（#832）。`REFRESH_MIN_MS` の間引きは共有。
+- セッションの数は `readSessionCounts()` が置き場の**更新時刻だけ**を見る（中身・題名は読まない）。ID ごとに一番新しい時刻にまとめ、`countSessions()` が `active`（`ACTIVE_MS` = 15 分以内）・`today`（Asia/Tokyo の今日。`localDate()`）・`total` を数える。
+  - Claude: `~/.claude/projects/<プロジェクト>/<ID>.jsonl`（その下のサブエージェントの transcript は数えない）
+  - Codex: `CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`（ID は名前の末尾の UUID）
+  - Grok: `~/.grok/sessions/<cwd>/<UUID>/`。時刻は `GROK_SESSION_FILES`（`events.jsonl` など）の一番新しいもの（フォルダの mtime は追記で動かない）。置き場は `UsageStore.grokDir`（既定は空 = 読まない。本番の組み立てだけが `withGrokDir(grokSessionsDir())`）
+- Grok の枠は返さない（`windows: null` と `GROK_NOTE`）。ローカルに枠の記録が無く（`~/.grok/logs/unified.jsonl` に billing の行が無い）、`grok usage <SESSION_ID>` はセッションごとのトークンと費用で口座の枠ではない。API は叩かず、`~/.grok/auth.json` は読まない。
+
 ### 共通
 
 - パスはホームと `CODEX_HOME` から固定で組み立て、リクエストからは受けない。

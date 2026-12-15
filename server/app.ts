@@ -220,6 +220,7 @@ import { MCP_SENDS_FILE, McpSendLimiter } from './mcp/sendLimit.ts'
 import { SkillStore } from './local/skills.ts'
 import type { Skill } from '../shared/skills.ts'
 import { claudeProjectsDir, codexSessionsDir, tailLines, UsageStore } from './local/usage.ts'
+import { grokSessionsDir } from './local/usageSnapshot.ts'
 import { lastTurnClosed, QUEUE_ROLLOUT_TAIL_BYTES, queuedTextArrived, turnInProgress } from '../shared/codexQueue.ts'
 import { ProgressReader, sessionOf } from './local/progress.ts'
 import { agentListFromEnv, backgroundLive, type AgentList, type ClaudeAgent } from './local/claudeAgents.ts'
@@ -632,7 +633,7 @@ export function createApp(
   git: Git = new RealGit(),
   pr: PrLookup = prLookupFromEnv(),
   // 使用率のファイル（usage-claude.json）は feed dir に置かれるので、--feed-dir をそのまま渡す
-  usageStore: UsageStore = new UsageStore(codexSessionsDir(), claudeProjectsDir(), store.directory),
+  usageStore: UsageStore = new UsageStore(codexSessionsDir(), claudeProjectsDir(), store.directory).withGrokDir(grokSessionsDir()),
   // 処理中のターンの手順（#302）。読む先は使用量と同じ ~/.claude/projects と CODEX_HOME/sessions
   progress: ProgressReader = new ProgressReader(claudeProjectsDir(), codexSessionsDir()),
   // 生きている Claude のセッション（#418）。`claude agents --json` を叩くだけで、聞けなければ何も変えない
@@ -711,8 +712,8 @@ export function createApp(
   // Codex の使用率を、SAI の app-server からも取る（#832。聞く・起こすのは「いま取り直す」を押したときだけ）
   if (codexAppEnabled && codexApp.rateLimitsSeen && codexApp.readRateLimits) {
     const seen = codexApp.rateLimitsSeen.bind(codexApp)
-    const read = codexApp.readRateLimits.bind(codexApp)
-    usageStore.useCodexLive({ seen, read })
+    const readLimits = codexApp.readRateLimits.bind(codexApp)
+    usageStore.useCodexLive({ seen, read: (spawn) => readLimits({ spawn }) })
   }
   // OpenCode は `opencode serve` の HTTP に送る（#382）。`0` で今までどおり `opencode run -s` に戻す
   const opencodeServerEnabled = process.env.SAI_OPENCODE_SERVER !== '0'

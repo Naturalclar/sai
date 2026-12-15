@@ -43,8 +43,11 @@ export const REFRESH_MIN_MS = 10_000
 export interface CodexLiveUsage {
   /** 通知で届いた値。聞きに行かない */
   seen(): CodexUsage | null
-  /** いま聞く（押したときだけ呼ぶ）。繋いでいなければ app-server を起こす。聞けなければ `seen()` と同じものを返す */
-  read(): Promise<CodexUsage | null>
+  /**
+   * いま聞く。聞けなければ `seen()` と同じものを返す。`spawn` が true（人が押したとき）だけ、繋いでいなければ app-server を起こす。
+   * false（tailnet の `sai_usage`。#927）は繋いでいるときだけ聞く
+   */
+  read(spawn: boolean): Promise<CodexUsage | null>
 }
 
 /** `~` 始まりを展開する。CODEX_HOME は人が書く値なので（server/reply/codex.ts と同じ扱い） */
@@ -232,6 +235,8 @@ export class UsageStore {
   readonly codexDir: string
   readonly claudeDir: string
   readonly feedDir: string
+  /** Grok のセッションの置き場（#927。`sai_usage` のセッションの数だけに使う）。空なら読まない。既定値は持たせず、本番の組み立てだけが `withGrokDir()` で足す */
+  grokDir = ''
   private cached: { at: number; usage: UsageResponse } | null = null
   private pending: Promise<UsageResponse> | null = null
   private readonly now: () => number
@@ -247,6 +252,12 @@ export class UsageStore {
     this.claudeDir = claudeDir
     this.feedDir = feedDir
     this.now = now
+  }
+
+  /** Grok のセッションの置き場を足す（#927）。組み立ての式の中で使えるように自分を返す */
+  withGrokDir(dir: string): this {
+    this.grokDir = dir
+    return this
   }
 
   /** Codex の app-server の口を繋ぐ（#832。createApp が app-server を組んだあと。`SAI_CODEX_APP_SERVER=0` では繋がない） */
@@ -269,24 +280,25 @@ export class UsageStore {
    * 「いま取り直す」（#832。人が押したときだけ）。キャッシュを捨てて読み直し、Codex の app-server に使用率を聞く（繋いでいなければ起こす）。
    * Claude は聞く口が無い（使用率のためだけの `-p` は作らない）ので、ファイルを読み直すだけ
    */
-  async refresh(): Promise<UsageResponse> {
+  async refresh(opts: { spawn?: boolean } = {}): Promise<UsageResponse> {
+    const spawn = opts.spawn !== false
     // 読みかけがあれば、それが終わってから読み直す（古い読みを返さない）
     await this.pending?.catch(() => {})
     const at = this.now()
     const ask = at - this.askedAt >= REFRESH_MIN_MS || at < this.askedAt
     if (ask) this.askedAt = at
-    this.pending = this.read(at, ask).finally(() => {
+    this.pending = this.read(at, ask, spawn).finally(() => {
       this.pending = null
     })
     return this.pending
   }
 
-  private async read(at: number, ask: boolean): Promise<UsageResponse> {
+  private async read(at: number, ask: boolean, spawn = false): Promise<UsageResponse> {
     const live = this.codexLive
     // 割合（ステータスライン）と「上限中」（transcript）は出どころが別なので、両方読んで重ねる
     const [rollout, appServer, statusLine, replies, limited] = await Promise.all([
       readCodexUsage(this.codexDir),
-      live ? (ask ? live.read() : Promise.resolve(live.seen())).catch(() => null) : Promise.resolve(null),
+      live ? (ask ? live.read(spawn) : Promise.resolve(live.seen())).catch(() => null) : Promise.resolve(null),
       readStatusLineUsage(this.feedDir, at),
       readReplyLimits(this.feedDir, at),
       readClaudeUsage(this.claudeDir, at),

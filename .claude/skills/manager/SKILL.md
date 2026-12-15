@@ -21,6 +21,7 @@ description: このセッションを Manager にする。SAI に並んでいる
 | `mcp__sai-read__sai_sessions` | 直近 7 日の全セッション（アーカイブ済みを除く）を 1 行ずつ。`project`（`owner/repo`）で絞れる |
 | `mcp__sai-read__sai_session` | そのセッションの直近のやりとり。`id` と `turns`（既定 3、最大 10） |
 | `mcp__sai-read__sai_progress` | 処理中のセッションがいま何をしているか。`id` |
+| `mcp__sai-read__sai_usage` | このマシンの Claude / Codex / Grok の使用率とセッションの数（JSON）。割り振りの前に枠が残っているかを見るときだけ |
 | `mcp__sai-read__sai_suggest` | 宛先の入力欄に案を置く。`to`（id）と `text`。**人が「置いて」と言ったときだけ**使う（5 を見る）。呼ぶたびに許可を聞かれる（`.claude/settings.json` の自動の許可には入れていない） |
 
 **`mcp__sai__*`（`sai_sessions` / `sai_send` / `sai_wait`）は使わない。** SAI が起動したターンにだけ付く別の口で、同じリポジトリのセッションしか見えず、`sai_send` は実際に送ってしまう。

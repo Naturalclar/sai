@@ -63,7 +63,7 @@ Codex の `notify` はターン完了時にしか来ない。Codex が tmux で�
 
 SAI から閉じた Codex セッションへ返信するときは、SAIサーバー配下で長寿命の `codex app-server --stdio` を保持し、`thread/resume` → `turn/start` を行う。コマンド・ファイル変更・追加権限の承認と `request_user_input` は同じJSON-RPC接続で受け、提示された選択肢だけをSAIに表示して回答を返す。通常起動のTUIは所有しないので、上記のtmux表示または `codex queue` のまま。Codex CLI 0.153.2以降を想定し、問題があれば `SAI_CODEX_APP_SERVER=0` で従来の `codex exec resume` に戻せる（この場合、SAIからCodexの質問・許可には答えられない）。
 
-**フックは足し算で鳴る。** リポジトリ側の `.claude/settings.json` にも `Stop` フックがあると、ユーザー設定の分と両方が動いて 1 ターンが 2 行になる（試作を置いていたリポジトリで実際に起きた）。SAI を更新したら `record.py` の向け先も同じ checkout を指しているか確かめる。**記録側が古いと画面が知らせる**: 行には `v`（`record.py` の `RECORD_VERSION`）が載り、窓の中の一番新しい行の `v` が最新より小さいとヘッダの下に「記録側の `record.py` が古い」と出る。`v` の無い行は試作か古い `record.py` のもの。**フックが 1 つ足りないことも画面が知らせる**（#567）: サーバが `~/.claude/settings.json` を読み（読むだけ）、上の例のフックのうち `record.py` に届いていないものがあれば「フックが繋がっていません: `SessionEnd`」のように出す。`SessionEnd` は `/clear`・`/exit` でしか書かれないので、行からは欠けていることに気づけないため。コマンドがラッパー（`sai-record` など）なら、サーバの `PATH` で引いた中身が `record.py` を呼ぶかで見る。届くフックが 1 つも見えないとき・このマシンの Claude の行が無いときは何も出さない。`/setup-sai` の点検でも同じものを `node server/hooksCheck.ts` で出す。
+**フックは足し算で鳴る。** リポジトリ側の `.claude/settings.json` にも `Stop` フックがあると、ユーザー設定の分と両方が動いて同じターンの完了が二重に記録される（試作を置いていたリポジトリで実際に起きた）。SAI を更新したら `record.py` の向け先も同じ checkout を指しているか確かめる。**記録側が古いと画面が知らせる**: 行には `v`（`record.py` の `RECORD_VERSION`）が載り、窓の中の一番新しい行の `v` が最新より小さいとヘッダの下に「記録側の `record.py` が古い」と出る。`v` の無い行は試作か古い `record.py` のもの。**フックが 1 つ足りないことも画面が知らせる**（#567）: サーバが `~/.claude/settings.json` を読み（読むだけ）、上の例のフックのうち `record.py` に届いていないものがあれば「フックが繋がっていません: `SessionEnd`」のように出す。`SessionEnd` は `/clear`・`/exit` でしか書かれないので、行からは欠けていることに気づけないため。コマンドがラッパー（`sai-record` など）なら、サーバの `PATH` で引いた中身が `record.py` を呼ぶかで見る。届くフックが 1 つも見えないとき・このマシンの Claude の行が無いときは何も出さない。`/setup-sai` の点検でも同じものを `node server/hooksCheck.ts` で出す。
 
 **Codex CLI** — `~/.codex/config.toml` に:
 
@@ -157,9 +157,17 @@ iPad やスマホから見たいときは、tailnet の中にだけ出せる（[
 
 ### 3. 確かめる
 
-- Claude で1ターン回す → `~/.agent-feed/YYYY-MM-DD.jsonl` が1行増え、`session_source` が `payload`
-- Codex で1ターン回す → 1行増え、`session_source` が `rollout`（`synth` になるなら [docs/design-notes.md](docs/design-notes.md) を疑う）
-- `echo 'not json at all' | python3 feed/record.py; echo $?` → `0` で、行は増えない
+Claude Code に `「青いりんご42」とだけ返して` と送り、返答を待つ。試し直すときは数字を変えると、前の記録と区別できる。
+
+1. **記録ファイルを開く。** フックが受け取る `AGENT_FEED_DIR`（既定は `~/.agent-feed`）で、ターンが完了した日（日本時間）のファイルを見る。出力先を変えた場合は、サーバの `AGENT_FEED_DIR` か起動時の `--feed-dir` にも同じディレクトリを指定する。
+   - `AGENT_FEED_HOST` が未設定または空なら `YYYY-MM-DD.jsonl`（既定では `~/.agent-feed/YYYY-MM-DD.jsonl`）
+   - `AGENT_FEED_HOST=mini` なら `YYYY-MM-DD.mini.jsonl`（`YYYY-MM-DD.<host>.jsonl`）。ホスト名は最初の `.` より前の最大 64 文字を使い、ファイル名では半角英数字・`_`・`-` 以外を `-` に置き換える。
+2. **完了の行を探す。** `青いりんご42` で検索し、`agent` が `claude`、`event` が `Stop`、`session_source` が `payload` の行で、`user_text` が今回の入力、`text` が実際の返答と一致することを確かめる。`UserPromptSubmit` も設定していると入力時に別の行が書かれるので、行数では判定しない。
+3. **画面で照らし合わせる。** SAI の左の一覧でそのセッションを選び、右の会話に同じ入力と返答が並んでいれば完了。
+
+Codex で試す場合は、同じ手順で `agent` が `codex`、`event` が `agent-turn-complete` の行を見る。`session_source` は通常 `rollout`（セッション ID が直接届けば `payload`）。`synth` になる場合は [docs/design-notes.md](docs/design-notes.md) を参照。
+
+不正な入力も試すには `echo 'not json at all' | python3 feed/record.py; echo $?` を実行する。`0` が返り、記録は残らない。
 
 テスト:
 

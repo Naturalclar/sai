@@ -42,6 +42,7 @@ import type { AppContext } from '../appContext.ts'
 import type { Identity } from '../auth.ts'
 import { selfHost } from '../host.ts'
 import { archiveEvidence } from '../meta/meta.ts'
+import { readSessionCounts, usageSnapshot } from '../local/usageSnapshot.ts'
 import { recentDates } from '../rows/aggregate.ts'
 import { mcpAccess, normalizeOrigin, unattendedListed } from './access.ts'
 import type { McpAccess } from './access.ts'
@@ -233,6 +234,28 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
         const p = await progress.read(session)
         if (p.steps.length === 0) return textResult('いまの手順はありません（処理中でないか、読めるファイルがありません）')
         return textResult([p.active ? '処理中:' : '動いていません（最後のターンの手順）:', ...p.steps.map((s) => `- ${stepLabel(s)}${s.kind === 'tool' && !s.ended ? '（実行中）' : ''}`)].join('\n'))
+      },
+    },
+    {
+      name: 'sai_usage',
+      scope: 'read',
+      description:
+        'このマシンの Claude / Codex / Grok の使用率（枠の使った割合・戻る時刻・枠の長さ）とセッションの数を、JSON の文字列で返す（#927）。値は SAI が覚えている・ファイルにある最後のもので、観測時刻（observed_at）つき（古い・戻る時刻を過ぎた値もそのまま返す。無いものは null か空）。sessions は active = 15 分以内に更新・today = Asia/Tokyo の今日に更新・total = 全部（Claude は ~/.claude/projects の transcript、Codex は rollout、Grok は ~/.grok/sessions のセッションの更新時刻で、ID で重ねない）。Grok の枠は取れないので windows は null と note。認証情報・会話の中身・題名は返さない',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          refresh: {
+            type: 'boolean',
+            description: 'true なら、SAI の Codex の app-server が繋がっているときだけ使用率をいま聞き直す（繋がっていなければ起こさない。10 秒に 1 回まで）。省略時 false（覚えている値とファイルだけ）',
+          },
+        },
+      },
+      run: async (args) => {
+        // 人が押す口ではないので app-server は起こさない（#832 の線。#927）
+        const usage = args.refresh === true ? await usageStore.refresh({ spawn: false }) : await usageStore.get()
+        const now = Date.now()
+        const counts = await readSessionCounts({ claude: usageStore.claudeDir, codex: usageStore.codexDir, grok: usageStore.grokDir }, now)
+        return textResult(JSON.stringify(usageSnapshot(usage, counts, now, selfHost())))
       },
     },
     {

@@ -721,6 +721,23 @@ test('readRateLimits: 押したときに呼ばれ、繋いでいなければ app
   assert.deepEqual(await app.readRateLimits(), usage)
 })
 
+test('readRateLimits({ spawn: false }): 繋いでいなければ起こさず覚えている値を返し、繋いでいれば聞く（#927。tailnet の sai_usage）', async () => {
+  let connects = 0
+  const connection = new FakeConnection()
+  const app = new CodexAppServer(async () => {
+    connects++
+    return connection
+  }, () => Date.parse('2026-10-28T03:00:00Z'))
+  connection.rateLimitsResult = limitsAnswer(42)
+  assert.equal(await app.readRateLimits({ spawn: false }), null)
+  assert.equal(connects, 0, '人が押した口でなければ起こさない（#832）')
+  // 人が押して繋いだあとは、起こさない口からも同じ接続に聞ける
+  await app.readRateLimits()
+  connection.rateLimitsResult = limitsAnswer(50)
+  assert.equal((await app.readRateLimits({ spawn: false }))?.primary.used_percent, 50)
+  assert.equal(connects, 1)
+})
+
 test('readRateLimits: app-server を起こせなくても落とさず、覚えている値を返す（#832。codex が無い環境）', async () => {
   const app = new CodexAppServer(async () => {
     throw new Error('spawn codex ENOENT')

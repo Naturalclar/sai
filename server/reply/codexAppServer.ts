@@ -141,9 +141,10 @@ export interface CodexApp {
   /**
    * 使用率をいま聞く（#832。`account/rateLimits/read`）。**呼ぶのは人が「いま取り直す」を押したときだけ**（`UsageStore.refresh()`）。
    * 繋いでいなければ app-server を起こして聞く（返信と同じ 1 本。2026-10-29 の決め直し）。聞けない・形が違うときは
-   * `rateLimitsSeen()` と同じものを返す。偽物は持たなくてよい
+   * `rateLimitsSeen()` と同じものを返す。偽物は持たなくてよい。
+   * `spawn: false`（tailnet の `sai_usage` の `refresh`。#927）は、**繋いでいるときだけ**聞き、繋いでいなければ起こさずに `rateLimitsSeen()` を返す
    */
-  readRateLimits?(): Promise<CodexUsage | null>
+  readRateLimits?(opts?: { spawn?: boolean }): Promise<CodexUsage | null>
   /**
    * 要約だけのターンを回す（#837。`thread/compact/start`）。普通のターンと同じく `thread/resume` してから投げ、
    * 終わりは `onTurnEnd`。失敗・時間切れは `replying()` の `failed` に載るので、預かりは `drain()` が止める。
@@ -367,7 +368,9 @@ export class CodexAppServer implements CodexApp {
     return this.limits
   }
 
-  async readRateLimits(): Promise<CodexUsage | null> {
+  async readRateLimits(opts: { spawn?: boolean } = {}): Promise<CodexUsage | null> {
+    // 人が押した口でなければ起こさない（#927。起こすのは「いま取り直す」だけ。#832）
+    if (opts.spawn === false && !this.connection) return this.limits
     try {
       // 押したときだけ呼ばれるので、繋いでいなければ起こす（返信と同じ接続。initialize を済ませてから投げる）。
       // 立て直したあと SAI から Codex に返信するまで、押しても値が進まなかった（#833 のあと）

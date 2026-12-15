@@ -184,13 +184,14 @@ test('UsageStore: 同時に呼ばれても読むのは 1 回（画面を開き�
 
 /** 偽の app-server の口（#832）。聞かれた回数を数える */
 const fakeLive = (seen: CodexUsage | null, read: CodexUsage | null) => {
-  const calls = { read: 0 }
+  const calls = { read: 0, spawns: [] as boolean[] }
   return {
     calls,
     live: {
       seen: () => seen,
-      read: async () => {
+      read: async (spawn: boolean) => {
         calls.read++
+        calls.spawns.push(spawn)
         return read
       },
     },
@@ -221,6 +222,15 @@ test('UsageStore: Codex は rollout と app-server の新しいほうを採る�
   now += REFRESH_MIN_MS
   await store.refresh()
   assert.equal(calls.read, 2)
+  // tailnet の sai_usage（#927）は起こさない口で聞く。間引きは人の口と別に数える
+  await store.refresh({ spawn: false })
+  now += 1000
+  await store.refresh({ spawn: false })
+  assert.deepEqual(calls.spawns, [true, true, false], '起こさない口も 10 秒に 1 回まで')
+  now += REFRESH_MIN_MS
+  await store.refresh({ spawn: false })
+  await store.refresh()
+  assert.deepEqual(calls.spawns, [true, true, false, false, true], 'tailnet から続けて呼ばれても、人の「いま取り直す」は効く')
 })
 
 test('UsageStore: rollout のほうが新しければ rollout。app-server が聞けない・繋いでいないときも rollout のまま（#832）', async () => {

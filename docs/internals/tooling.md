@@ -22,9 +22,9 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 ## `/manager`（`.claude/skills/manager/SKILL.md`。#323）
 
 - SAI の記録を読み、どのセッションに何を送るとよいかを、宛先・根拠・そのまま貼れる本文の形で提案する。自分からは送らない（送るのは人がフィードの `@` から）。
-- 読む口はリポジトリ直下の `.mcp.json` の `sai-read`（ループバックの `/mcp`。ループバックは `read` だけなので `sai_sessions` / `sai_session` / `sai_progress`。URL は `${SAI_PORT:-8787}`）。
+- 読む口はリポジトリ直下の `.mcp.json` の `sai-read`（ループバックの `/mcp`。ループバックは `read` だけなので `sai_sessions` / `sai_session` / `sai_progress` / `sai_usage`。URL は `${SAI_PORT:-8787}`）。
 - SAI が `--mcp-config` で渡す `sai` とは名前を分ける（あちらは同じ project しか見えず、`sai_send` で実際に送れる）。
-- `.claude/settings.json` で許可を聞かずに通すのは `sai-read` の読むツール 3 つだけ。
+- `.claude/settings.json` で許可を聞かずに通すのは `sai-read` の読むツール 4 つだけ（`sai_sessions` / `sai_session` / `sai_progress` / `sai_usage`）。
 - `claude -p` は `.mcp.json` を承認なしで繋ぐ（SAI から返信して回すターンにはそのまま付く）。端末で開いたセッションは最初に承認を聞かれる。
 - `.mcp.json` の名前と URL・スキルが名指しするツール・許可の中身は、`server/mcp/mcp.test.ts` が `/mcp` の `tools/list` と突き合わせる。
 

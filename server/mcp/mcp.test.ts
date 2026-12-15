@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import type { Server } from 'node:http'
-import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startRefusal } from '../../shared/holding.ts'
@@ -152,7 +152,7 @@ const toolNames = async (headers: Record<string, string> = {}) => {
   assert.equal(res.status, 200)
   return ((await res.json()) as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name).sort()
 }
-const READ_TOOLS = ['sai_progress', 'sai_session', 'sai_sessions']
+const READ_TOOLS = ['sai_progress', 'sai_session', 'sai_sessions', 'sai_usage']
 /** ループバック（と tailnet のユーザー）に見えるもの。読むツールと、入力欄に案を置く sai_suggest（#565。送らない） */
 const LOOPBACK_TOOLS = [...READ_TOOLS, 'sai_suggest'].sort()
 
@@ -216,7 +216,21 @@ test('/mcp: Origin は capability に書いたものだけ（CORS もそれに�
 })
 
 /** 使用量の偽物（createApp に渡す。この Mac の枠の使い方に左右されないように） */
-const usage = { value: {} as Record<string, unknown>, async get() { return this.value } }
+const usage = {
+  value: {} as Record<string, unknown>,
+  /** sai_usage（#927）が数えに行く置き場。テストが一時フォルダの中に向ける（空のままなら何も読まない） */
+  claudeDir: '',
+  codexDir: '',
+  grokDir: '',
+  refreshed: [] as { spawn?: boolean }[],
+  async get() {
+    return this.value
+  },
+  async refresh(opts: { spawn?: boolean } = {}) {
+    this.refreshed.push(opts)
+    return this.value
+  },
+}
 
 test('/mcp: sai_send は、相手のエージェントの使用量の枠が残り少なければ断る（#311 と同じ規則）', async () => {
   usage.value = { claude: { primary: { used_percent: 85, window_minutes: 300, resets_at: Date.now() / 1000 + 3600 }, at: '' } }
@@ -297,6 +311,44 @@ test('/mcp: sai_sessions / sai_session / sai_progress', async () => {
   r = await call('sai_progress', { id: 'A1@r' })
   assert.equal(r.isError, undefined)
   assert.match(r.text, /手順はありません/)
+})
+
+test('/mcp: sai_usage は使用率とセッションの数を JSON で返す。refresh は app-server を起こさない形で取り直す。Grok の枠は null と理由（#927）', async () => {
+  usage.value = { claude: { primary: { used_percent: 12, window_minutes: 300, resets_at: 1800000000 }, at: '2026-12-15T00:00:00.000Z' } }
+  const uuid = '0199aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee'
+  const home = await mkdtemp(join(tmpdir(), 'sai-mcp-usage-'))
+  usage.claudeDir = join(home, 'claude-projects')
+  usage.codexDir = join(home, 'codex-sessions')
+  usage.grokDir = join(home, 'grok-sessions')
+  await mkdir(join(usage.claudeDir, 'proj'), { recursive: true })
+  await writeFile(join(usage.claudeDir, 'proj', 's1.jsonl'), '')
+  await mkdir(join(usage.codexDir, '2026', '12', '15'), { recursive: true })
+  await writeFile(join(usage.codexDir, '2026', '12', '15', `rollout-2026-12-15T00-00-00-${uuid}.jsonl`), '')
+  await mkdir(join(usage.grokDir, 'place', uuid), { recursive: true })
+  await writeFile(join(usage.grokDir, 'place', uuid, 'events.jsonl'), '')
+  try {
+    const r = await call('sai_usage', {})
+    assert.equal(r.isError, undefined, r.text)
+    const snap = JSON.parse(r.text) as { host: string; providers: Record<string, { windows: unknown; sessions: unknown; note?: string; observed_at: string | null }> }
+    assert.ok(snap.host)
+    assert.deepEqual(snap.providers.claude!.windows, [{ kind: 'five_hour', used_percent: 12, resets_at: 1800000000, window_minutes: 300 }])
+    assert.equal(snap.providers.claude!.observed_at, '2026-12-15T00:00:00.000Z')
+    assert.deepEqual(snap.providers.claude!.sessions, { active: 1, today: 1, total: 1 })
+    assert.deepEqual(snap.providers.codex!.windows, [], '値が無いものは作らない')
+    assert.equal(snap.providers.codex!.observed_at, null)
+    assert.deepEqual(snap.providers.codex!.sessions, { active: 1, today: 1, total: 1 })
+    assert.equal(snap.providers.grok!.windows, null)
+    assert.ok(snap.providers.grok!.note)
+    assert.deepEqual(snap.providers.grok!.sessions, { active: 1, today: 1, total: 1 })
+    assert.equal(usage.refreshed.length, 0, 'refresh を付けなければ取り直さない')
+
+    await call('sai_usage', { refresh: true })
+    assert.deepEqual(usage.refreshed, [{ spawn: false }], '人が押す口ではないので app-server は起こさない（#832）')
+  } finally {
+    usage.value = {}
+    usage.refreshed = []
+    await rm(home, { recursive: true, force: true })
+  }
 })
 
 test('/manager（#323 / #565）: .mcp.json の sai-read はループバックの /mcp を既定のポートで指し、スキルが名指しするのはループバックで見えるツール、許可に書くのは読むツールだけ', async () => {

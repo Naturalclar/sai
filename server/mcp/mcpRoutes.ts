@@ -374,7 +374,7 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
     {
       name: 'sai_inbox',
       scope: 'send',
-      description: `あなたが sai_send で送ったメッセージのうち、まだ受け取っていないもの（返答待ち pending・返答あり done・失敗 failed）を JSON で返す（#929）。**ターンを終える前や、前のターンで送った分を確かめるときに呼ぶ**。読むだけでは受け取ったことにならない（落ちても取り直せる）。受け取ったら ack に message_id を渡すか sai_wait で受け取る。送った本人の分だけ（ほかの呼び出し元の分は見えない）。受け取れるもの（done / failed）を先に、それぞれ古い順に limit 件（既定 ${MCP_INBOX_DEFAULT}、最大 ${MCP_INBOX_MAX}）。本文は sai_wait と同じ長さで切る`,
+      description: `あなたが sai_send で送ったメッセージのうち、まだ受け取っていないもの（返答待ち pending・返答あり done・失敗 failed）を JSON で返す（#929）。**ターンを終える前や、前のターンで送った分を確かめるときに呼ぶ**。読むだけでは受け取ったことにならない（落ちても取り直せる）。受け取ったら ack に message_id を渡すか sai_wait で受け取る。送った本人の分だけ（ほかの呼び出し元の分は見えない）。受け取れるもの（ackable: true）を先に、それぞれ古い順に limit 件（既定 ${MCP_INBOX_DEFAULT}、最大 ${MCP_INBOX_MAX}）。本文は sai_wait と同じ長さで切る`,
       inputSchema: {
         type: 'object',
         properties: {
@@ -403,7 +403,8 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
         // 状態は受け取っていない全部（送り元ごとに多くても AGENT_MESSAGES_KEEP 件）で引き、受け取れるもの（返答あり・失敗）を先に、
         // それぞれ古い順に並べてから切る（返答待ちが limit 件を超えて溜まっても、後から来た返答が隠れない）
         const all = await agentInbox(agents.unhanded(from, since))
-        const ordered = [...all.filter((e) => e.status !== 'pending'), ...all.filter((e) => e.status === 'pending')]
+        // 分けるのは ackable で（受け取れない失敗が先頭を占め続けて、後の返答を隠さない）
+        const ordered = [...all.filter((e) => e.ackable), ...all.filter((e) => !e.ackable)]
         const page = ordered.slice(0, limit)
         const { sessions } = page.length > 0 ? await sessionsWithMeta(QUEUE_DAYS) : { sessions: [] }
         // 呼び名は返答の塊と同じ replierName()（届けた見出しが題名になった相手は #<リポジトリ>）

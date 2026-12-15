@@ -55,8 +55,8 @@ export interface AgentInboxEntry {
   text: string | null
   error: string | null
   /**
-   * `ack` で受け取りにしてよいか。返答あり（`done`）と、理由の分かる失敗だけ。返答待ちと、生きていないと見えただけの失敗
-   * （`AGENT_GONE_TEXT`。あとで返答が来ると返答ありに戻る）は false
+   * `ack` で受け取りにしてよいか。返答あり（`done`）と、理由の分かる失敗と、`AGENT_GONE_SETTLE_MS` を過ぎて失敗に決まったもの。
+   * 返答待ちと、生きていないと見えただけでまだ決まっていない失敗（`AGENT_GONE_TEXT`。あとで返答が来ると返答ありに戻る）は false
    */
   ackable: boolean
 }
@@ -758,9 +758,10 @@ export function createAgentRoutes(ctx: AgentRoutesContext) {
         return { ...base, completed_at: row ? String(row.ts ?? '') || null : null, text: row ? clipReply(row.text ?? '') : null, error: null, ackable: true }
       }
       if (status === 'failed') {
-        // 生きていないと見えただけの失敗は、あとで返答の行が来ると返答ありに戻る（`agentStatuses()`）ので、受け取りにはさせない
+        // 生きていないと見えただけの失敗は、あとで返答の行が来ると返答ありに戻る（`agentStatuses()`）ので、受け取りにはさせない。
+        // `AGENT_GONE_SETTLE_MS` を過ぎて失敗に決まった（もう戻らない）ものは受け取れる（受け取れないまま受け箱に残り続けない）
         const reason = agentFailure(m)
-        return { ...base, completed_at: null, text: null, error: reason || AGENT_GONE_TEXT, ackable: !!reason }
+        return { ...base, completed_at: null, text: null, error: reason || AGENT_GONE_TEXT, ackable: !!reason || agentSettled.get(m.message_id) === 'failed' }
       }
       return { ...base, completed_at: null, text: null, error: null, ackable: false }
     })

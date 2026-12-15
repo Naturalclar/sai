@@ -120,7 +120,7 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
   - 返答に一覧の PR が無ければブランチの PR（PR の番号を書かないセッションは今までどおり）。
   - 行ごとの拾い（`rowPrRefs()`）は行のオブジェクトをキーにした `WeakMap` で覚える（store は変わっていないファイルの行を使い回す）。
   - フィードの見出しでリモートの無いセッションが引く `reply_prs` も全部の返答の分になったので、一番新しい URL の PR が一覧から消えていれば、前の返答のまだ open な PR が付く。サイドバー・要対応・フィードとも同じ `prForSession()` を通る（フィードの見出しは `prForHeading()` で、見出しのブランチで引く。`reply_prs` を使うのはセッションに GitHub のリモートが無いときだけ）。
-- 材料は同じ `GET /api/prs`。`web/src/useSessionPrs.ts` が開いたとき・見えている間の 60 秒おき・タブに戻ったときだけ取る。色と説明は `web/src/sessionPrState.ts`。
+- 材料は同じ `GET /api/prs`。`web/src/useSessionPrs.ts` が開いたとき・見えている間は応答の 60 秒後・前回の取得開始から 60 秒以上たってタブに戻ったときに取る。色と説明は `web/src/sessionPrState.ts`。
 - 印はリンクにしない（項目そのものが `<a>`）。1 行目（リポジトリ / ブランチ）には置かない（長いブランチ名の省略に隠れる）。
 - 要対応の行とフィードの見出しは `SessionPrLink`（同じ見た目で、押すと SAI の PR 画面 `prHash()`）。`App` の `sessionPrs` を `TodoView` → `TodoRow` と `FeedView` → `Chat`（`showChannel` のときだけ）に渡すだけで、取得は増やさない。
   - フィードは見出しのブランチ＝その発言を書いたときのブランチで引く（いまのブランチで引くと前の発言に別の PR が付く）。

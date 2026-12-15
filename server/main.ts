@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SAI: agent-feed の JSONL をローカルで眺めるための最小 HTTP サーバ。
 //
-// 127.0.0.1 にしか bind しない。デプロイもホスティングもしない。
+// ループバックにしか bind しない。デプロイもホスティングもしない。
 // 集計（セッション単位へのまとめ）はここでやる。ブラウザに生の JSONL を
 // 全部投げて JS でまとめると、日が経つほど重くなるため。
 //
@@ -50,6 +50,11 @@ export const FORCE_EXIT_MS = 3_000
 
 export function expandHome(p: string): string {
   return p.startsWith('~/') || p === '~' ? join(homedir(), p.slice(1)) : p
+}
+
+export function startupUrl(host: string, port: number): string {
+  const urlHost = host.includes(':') ? `[${host}]` : host
+  return `http://${urlHost}:${port}/`
 }
 
 export interface Options {
@@ -198,7 +203,7 @@ export function main(argv: string[]): void {
     void app(req, res)
   })
   server.listen(port, host, () => {
-    console.error(`SAI  http://${host}:${port}/   feed=${feedDir}`)
+    console.error(`SAI  ${startupUrl(host, port)}   feed=${feedDir}`)
   })
   const stop = shutdown(server, { onStop: app.dispose })
   process.on('SIGINT', stop)

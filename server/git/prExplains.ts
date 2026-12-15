@@ -284,6 +284,11 @@ export class PrExplainSessions {
     return (await this.load()).get(repo.toLowerCase())
   }
 
+  /** 表に載っているセッション（#937。閉じた PR の `/brief-pr` セッションの自動アーカイブから外す） */
+  async sessionIds(): Promise<Set<string>> {
+    return new Set([...(await this.load()).values()].map((e) => e.session))
+  }
+
   async set(repo: string, entry: PrExplainSession): Promise<void> {
     const entries = await this.load()
     entries.set(repo.toLowerCase(), entry)

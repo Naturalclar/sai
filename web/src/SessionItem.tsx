@@ -1,3 +1,5 @@
+import { SessionPrStateTag } from './SessionPrStateTag'
+import { showPrStateTag } from './prStateLabels.ts'
 import { useEffect, useRef } from 'react'
 import type { MouseEvent } from 'react'
 import type { Approval, Profile, Replying, SessionSummary } from './api'
@@ -149,6 +151,8 @@ export function SessionItem({ s, active, replying, profile, approval, now, swipe
             {projectName(s.project) || s.repo || '—'}<More n={s.projects.length} />
             {s.branch && <span className="br"> / {s.branch}<More n={s.branches.length} /></span>}
           </span>
+          {/* 担当の PR の状態（#937）。題名は長い URL のことが多く、題名の行の後ろだと省略に隠れるので上の行に置く */}
+          {showPrStateTag(s.pr_state, pr) && <SessionPrStateTag info={s.pr_state} />}
           <span className="when"><b>{md(s.end)}</b> {hm(s.end)} · {s.turns}</span>
         </span>
         <span className="t" title={s.title_full}>

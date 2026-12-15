@@ -223,6 +223,7 @@ import type { Skill } from '../shared/skills.ts'
 import { claudeProjectsDir, codexSessionsDir, tailLines, UsageStore } from './local/usage.ts'
 import { grokSessionsDir } from './local/usageSnapshot.ts'
 import { ReviewSnapshot } from './local/reviewSnapshot.ts'
+import { briefPrRef, PR_CLOSED_ARCHIVED_FILE, PrClosedArchived, PrStates } from './git/prStates.ts'
 import { lastTurnClosed, QUEUE_ROLLOUT_TAIL_BYTES, queuedTextArrived, turnInProgress } from '../shared/codexQueue.ts'
 import { ProgressReader, sessionOf } from './local/progress.ts'
 import { agentListFromEnv, backgroundLive, type AgentList, type ClaudeAgent } from './local/claudeAgents.ts'
@@ -1442,6 +1443,49 @@ export function createApp(
    */
   const rowsNow = async (days: number): Promise<FeedRow[]> => (await recovered.apply(await store.rows(days))).rows as FeedRow[]
 
+  /** PR の状態（#937）。`refState()` を裏で 1 本ずつ引いて覚える（ポーリングでは待たない） */
+  const prStates = new PrStates((repo, number) => (prs.available && prs.refState ? prs.refState(repo, number) : Promise.resolve(null)))
+  /** 閉じた PR のセッションを一度アーカイブした印（人が外したものに重ねない） */
+  const prClosedArchived = new PrClosedArchived(join(store.directory, PR_CLOSED_ARCHIVED_FILE))
+  /**
+   * 担当の PR の状態を一覧の行に載せ（#937。いまは最初の指示が `/brief-pr <PR の URL>` のセッションだけ）、閉じた PR の
+   * セッションはアーカイブする。引くのは**記録で知っているリポジトリの PR だけ**（`knownRepos()`。任意の名前を `gh` に渡さない）。
+   * 担当の PR は**セッションの最初の指示**（行の `first_user_text`。題名は最後に打った文なので使わない）から読む。
+   * アーカイブ済みのセッションは引かない（引き直しが履歴の長さで増えないように）。
+   * アーカイブするのは、この仕組みで一度もアーカイブしていない（人が外したものに重ねない）・リポジトリごとの解説のセッション（#926）でない・
+   * このマシンの・何も待っていない（回っていない・預かりが無い・人を待っていない・端末で開いていない・最後の行がターン完了か入力待ち）ものだけ。
+   * 返すのは rev に混ぜる鍵（載せた状態と、引いた結果の版）
+   */
+  const applyPrStates = async (built: SessionSummary[], rows: readonly FeedRow[]): Promise<string> => {
+    if (!prs.available || !prs.refState) return ''
+    const firstText = new Map<string, string>()
+    for (const r of rows) if (r.first_user_text) firstText.set(entityId(r.session ?? '', r.repo ?? '', String(r.ts ?? '')), r.first_user_text)
+    const wanted = built.filter((s) => !s.archived).map((s) => ({ s, ref: briefPrRef(firstText.get(s.id) ?? '') })).filter((x) => x.ref)
+    if (wanted.length === 0) return ''
+    const known = knownRepos(await fillRepo(projects, (await store.sessions(PRS_REPO_DAYS)).sessions))
+    const shared = await explainSessions.sessionIds()
+    const keys: string[] = []
+    for (const { s, ref } of wanted) {
+      const repo = pickKnownRepo(known, ref!.repo)
+      if (!repo) continue
+      const state = prStates.peek(repo, ref!.number)
+      if (!state) continue
+      s.pr_state = { repo, number: ref!.number, state }
+      keys.push(`${s.id}:${state}`)
+      if (state === 'open' || shared.has(s.id) || isRemoteHost(s.host, selfHost())) continue
+      // 一度でもアーカイブされたもの（人が閉じた・新しい行で戻った）は人の判断を上書きしない
+      if (s.meta?.archived_at || s.waiting || s.terminal || (s.last_kind !== 'turn' && s.last_kind !== 'idle')) continue
+      if (launching.has(s.id) || run.running(s.id) || mcpBusy(s.id) || queue.size(s.id) > 0 || failedReply(s.id)) continue
+      if (await prClosedArchived.has(s.id)) continue
+      const at = new Date().toISOString()
+      await prClosedArchived.add(s.id).catch(() => {})
+      await metaStore.update(s.id, (m) => (m.archived_at ? m : { ...m, archived_at: at })).catch(() => {})
+      s.meta = { ...s.meta, archived_at: at }
+      s.archived = true
+      keys.push(`${s.id}:archived`)
+    }
+    return `${prStates.version}:${keys.join(',')}`
+  }
   const sessionsWithMeta = async (days: number): Promise<{ rev: string; sessions: SessionSummary[] }> => {
     const [{ rev, sessions: raw }, meta, icons, reads, rows, drafts, starts] = await Promise.all([store.sessions(days), metaStore.all(), iconStore.all(), readStore.get(), store.rows(days), suggestionStore.all(), startDrafts.all()])
     // project / remote の無い古い行のセッションは cwd から git で引いて埋める（cwd ごとに 1 回だけ。#182、#212）
@@ -1593,7 +1637,8 @@ export function createApp(
         unset.push(`${id}:${number}:${blocked ? 1 : 0}`)
       }
     }
-    return { rev: `${rev}-${meta.rev}-${icons.rev}-${reads.rev}-${[...live].map(([id, d]) => `${id}:${d.at}`).join(',')}-${built.filter((b) => b.start_draft).map((b) => `${b.id}:${b.start_draft!.at}`).join(',')}-${missing.join(',')}-${unset.join(',')}-${shown.key}-${evidence.rev}`, sessions: built }
+    const prKey = await applyPrStates(built, rows)
+    return { rev: `${rev}-${meta.rev}-${icons.rev}-${reads.rev}-${[...live].map(([id, d]) => `${id}:${d.at}`).join(',')}-${built.filter((b) => b.start_draft).map((b) => `${b.id}:${b.start_draft!.at}`).join(',')}-${missing.join(',')}-${unset.join(',')}-${shown.key}-${evidence.rev}-${prKey}`, sessions: built }
   }
 
   /**
@@ -4193,7 +4238,14 @@ export function createApp(
     if (reason) return error(res, 400, reason)
     const { sessions } = await store.sessions(days)
     if (!sessions.some((s) => s.id === id)) return error(res, 404, 'session not found in window')
-    const saved = await metaStore.update(id, (current) => mergeMeta(current, body).meta)
+    let unarchived = false
+    const saved = await metaStore.update(id, (current) => {
+      const next = mergeMeta(current, body).meta
+      unarchived = Boolean(current.archived_at) && !next.archived_at
+      return next
+    })
+    // 人がアーカイブから戻したものは、PR が閉じていても自動では閉じ直さない（#937）
+    if (unarchived) await prClosedArchived.add(id).catch(() => {})
     const payload: SessionMetaResponse = { id, meta: saved ?? {} }
     return json(res, payload)
   }

@@ -574,6 +574,11 @@
   /* 承認のあとに更新あり（#793）。承認済みの緑とは別の色（待ちと同じ黄） */
   svg.approved-mark.stale { color: var(--synth) !important; }
   .pr-meta .review.approved_stale { color: var(--synth); }
+  /* 担当の PR の状態（#937）。マージ済みは GitHub と同じ紫系、クローズは薄く、open は緑 */
+  .tag.pr-state.open { background: color-mix(in srgb, var(--codex) 16%, transparent); color: var(--codex); }
+  .tag.pr-state.merged { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+  .tag.pr-state.closed { color: var(--muted); }
+  .session .top .tag.pr-state { flex: none; margin-left: auto; margin-right: 6px; font-size: 10px; }
   .tag.requested { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); font-weight: 600; }
   .tag.state.open { background: color-mix(in srgb, var(--codex) 16%, transparent); color: var(--codex); font-weight: 600; }
   .tag.state.merged { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); font-weight: 600; }

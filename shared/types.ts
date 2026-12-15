@@ -244,6 +244,11 @@ export interface SessionSummary {
    */
   title: string
   title_full: string
+  /**
+   * 担当の PR とその状態（#937）。いまは最初の指示が `/brief-pr <PR の URL>` のセッションだけで、記録で知っているリポジトリの PR を
+   * 前に引いた状態（引いていなければ付かない）
+   */
+  pr_state?: SessionPrStateInfo
   /** 1行でも synth があれば synth */
   session_source: SessionSource
   sources: SessionSource[]
@@ -2684,4 +2689,13 @@ export interface ReviewSnapshotView {
   items: ReviewItem[]
   /** 写しが無い・読めないときの理由 */
   note?: string
+}
+
+/** PR の状態（#937） */
+export type PrStateName = 'open' | 'merged' | 'closed'
+
+export interface SessionPrStateInfo {
+  repo: string
+  number: number
+  state: PrStateName
 }

@@ -12,6 +12,13 @@ import { basename, dirname } from 'node:path'
 import type { PrExplain } from '../../shared/types.ts'
 
 export const PR_EXPLAINS_FILE = 'pr-explains.json'
+/** リポジトリ → 解説を回すセッションの表（#926）。`pr-explains.json` と同じ置き場 */
+export const PR_EXPLAIN_SESSIONS_FILE = 'pr-explain-sessions.json'
+/**
+ * 解説のセッションの読み直す量の上限（#926）。超えていれば使い回さず新しいセッションにして表を差し替える。
+ * 解説は PR ごとに独立していて前の PR の中身を残す意味が無いので、要約（`/compact`）は挟まない
+ */
+export const EXPLAIN_SESSION_MAX_TOKENS = 150_000
 /** 覚える PR の数の上限。超えたら回した時刻の古いものから落とす */
 export const PR_EXPLAINS_MAX = 200
 /** 配る HTML の上限。`render.py` の出力は数百 KB までなので十分 */
@@ -46,6 +53,16 @@ export interface PrExplainRecord {
   path: string
   /** 回し終えたが見つからなかった */
   missing?: boolean
+  /**
+   * リポジトリごとの解説のセッション（#926）で回した。そのセッションはほかの PR の解説でも使うので、結果が決まっても
+   * 自動ではアーカイブしない
+   */
+  shared?: boolean
+  /**
+   * 始めたとき、そのセッションの最後のターン完了の時刻（#926。行の `ts` のまま。無ければ空）。結果はこれより後のターン完了だけから拾い、
+   * 前の解説の結果はこれまでのターン完了から拾う（記録の時刻は秒までなので、開始の時刻で切ると同じ秒の行を取り違える）
+   */
+  after?: string
 }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
@@ -56,7 +73,7 @@ export function explainRecordFrom(v: unknown): PrExplainRecord | null {
   const session = str(o.session)
   const head_sha = str(o.head_sha)
   if (!session || !head_sha) return null
-  return { session, head_sha, at: str(o.at), path: str(o.path), ...(o.missing === true ? { missing: true } : {}) }
+  return { session, head_sha, at: str(o.at), path: str(o.path), ...(o.missing === true ? { missing: true } : {}), ...(o.shared === true ? { shared: true } : {}), ...(typeof o.after === 'string' ? { after: o.after } : {}) }
 }
 
 /** 配る口の鍵（パスの sha1 の頭 16 桁）。パスそのものは URL に出さない */
@@ -156,6 +173,22 @@ export class PrExplainStore {
     return (await this.load()).get(explainStoreKey(repo, number))
   }
 
+  /**
+   * 同じセッションで `at` より後に始めた解説のうち、いちばん早いもの（#926）。無ければ undefined。
+   * 共有のセッションで前の PR の結果を拾うとき、次の PR のターンを混ぜないための終わりの線
+   */
+  async nextOn(session: string, at: string): Promise<PrExplainRecord | undefined> {
+    const from = Date.parse(at)
+    let next: PrExplainRecord | undefined
+    for (const rec of (await this.load()).values()) {
+      if (rec.session !== session) continue
+      const t = Date.parse(rec.at)
+      if (!Number.isFinite(t) || !(t > from)) continue
+      if (!next || t < Date.parse(next.at)) next = rec
+    }
+    return next
+  }
+
   /** 配る口の鍵から、見つけた `brief.html` のパスを引く。無ければ空 */
   async pathOf(key: string): Promise<string> {
     for (const rec of (await this.load()).values()) if (rec.path && explainKey(rec.path) === key) return rec.path
@@ -179,4 +212,79 @@ export class PrExplainStore {
     this.writing = job.catch(() => {})
     await job
   }
+}
+
+/** 表の 1 件（#926）。`session` はエンティティ ID、`number` はそのセッションで最後に始めた解説の PR */
+export interface PrExplainSession {
+  session: string
+  number: number
+  at: string
+}
+
+/**
+ * リポジトリ（`owner/repo`。小文字で引く）→ 解説を回すセッション（#926）。派生データで、消えても次の解説が新しいセッションを作るだけ。
+ * 書くのは解説を始めたときだけ（人が手でアーカイブした・使い回せなかったときは新しいセッションで差し替える）
+ */
+export class PrExplainSessions {
+  readonly path: string
+  private entries: Map<string, PrExplainSession> | null = null
+  private writing: Promise<void> = Promise.resolve()
+
+  constructor(path: string) {
+    this.path = path
+  }
+
+  private async load(): Promise<Map<string, PrExplainSession>> {
+    if (this.entries) return this.entries
+    const entries = new Map<string, PrExplainSession>()
+    try {
+      const obj: unknown = JSON.parse(await readFile(this.path, 'utf-8'))
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        for (const [key, v] of Object.entries(obj)) {
+          const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
+          const session = str(o.session)
+          if (session && typeof o.number === 'number' && Number.isInteger(o.number) && o.number > 0) entries.set(key, { session, number: o.number, at: str(o.at) })
+        }
+      }
+    } catch {
+      // 無い・壊れているなら空から
+    }
+    this.entries ??= entries
+    return this.entries
+  }
+
+  async get(repo: string): Promise<PrExplainSession | undefined> {
+    return (await this.load()).get(repo.toLowerCase())
+  }
+
+  async set(repo: string, entry: PrExplainSession): Promise<void> {
+    const entries = await this.load()
+    entries.set(repo.toLowerCase(), entry)
+    const job = this.writing.then(async () => {
+      const tmp = `${this.path}.${process.pid}.tmp`
+      await writeFile(tmp, JSON.stringify(Object.fromEntries(entries), null, 2) + '\n', 'utf-8')
+      await rename(tmp, this.path)
+    })
+    this.writing = job.catch(() => {})
+    await job
+  }
+}
+
+/**
+ * その解説の結果を拾ってよいターン完了か（#926）。下の線は始めたときの最後のターン完了（`after`。無い古い記録は開始の時刻を秒に切り下げたもの）、
+ * 上の線は同じセッションで次に始めた解説の `after`（無い古い記録は次の開始の時刻）
+ */
+export function explainTurnInside(ts: string, rec: Pick<PrExplainRecord, 'at' | 'after'>, next: Pick<PrExplainRecord, 'at' | 'after'> | undefined): boolean {
+  const t = Date.parse(ts)
+  if (!Number.isFinite(t)) return false
+  if (rec.after !== undefined) {
+    if (rec.after && !(t > Date.parse(rec.after))) return false
+  } else {
+    const from = Math.floor(Date.parse(rec.at) / 1000) * 1000
+    if (Number.isFinite(from) && t < from) return false
+  }
+  if (!next) return true
+  if (next.after !== undefined) return next.after ? t <= Date.parse(next.after) : false
+  const until = Date.parse(next.at)
+  return !Number.isFinite(until) || t < until
 }

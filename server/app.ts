@@ -141,7 +141,7 @@ import { clampPatch, NotAGitRepo, RealGit, resolveBase, sessionDiff, sessionDiff
 import { prBrowserFromEnv } from './git/prs.ts'
 import type { PrBrowser } from './git/prs.ts'
 import { PR_BRIEFS_FILE, PrBriefStore } from './git/prBriefs.ts'
-import { briefHtmlIn, briefHtmlOk, explainPrompt, explainView, PR_EXPLAIN_HEADERS, PR_EXPLAINS_FILE, PrExplainStore } from './git/prExplains.ts'
+import { briefHtmlIn, briefHtmlOk, EXPLAIN_SESSION_MAX_TOKENS, explainPrompt, explainTurnInside, explainView, PR_EXPLAIN_HEADERS, PR_EXPLAIN_SESSIONS_FILE, PR_EXPLAINS_FILE, PrExplainSessions, PrExplainStore } from './git/prExplains.ts'
 import { briefNotes, cleanBrief, prBriefPrompt } from '../shared/prBrief.ts'
 import { diffStats, githubRepoOf, isPrNumber, knownRepos, pickKnownRepo } from '../shared/prs.ts'
 import { addPair, mayCross, removePair } from '../shared/sendAcross.ts'
@@ -1707,8 +1707,13 @@ export function createApp(
   // ---- PR の解説（#881。`/brief-pr`）
   const explains = new PrExplainStore(join(store.directory, PR_EXPLAINS_FILE))
   const explainTmp = terminal.briefTmp ?? tmpdir()
-  /** 回し始めている PR（同じ PR を 2 回押しても 2 本起こさない。起こすまでの間の 2 本目もここで断る） */
-  const explainStarting = new Set<string>()
+  /** リポジトリ → 解説を回すセッション（#926）。2 回目からはこのセッションを resume して使い回す */
+  const explainSessions = new PrExplainSessions(join(store.directory, PR_EXPLAIN_SESSIONS_FILE))
+  /**
+   * 回し始めているリポジトリ（小文字）→ その PR の番号。同じリポジトリでは解説を 1 本ずつ回す（#926。起こすまでの間の 2 本目もここで断る）
+   */
+  const explainStarting = new Map<string, number>()
+  const explainBusy = (id: string): boolean => launching.has(id) || run.running(id)
   /** そのリポジトリの解説を回す元にする、このマシンの記録のあるセッション（新しい順に最初の 1 つ）。無ければ null */
   const explainFrom = (filled: readonly SessionSummary[], repo: string): SessionSummary | null => {
     const want = repo.toLowerCase()
@@ -1739,10 +1744,13 @@ export function createApp(
   const explainNow = async (repo: string, number: number, head: string) => {
     const rec = await explains.get(repo, number)
     if (!rec) return undefined
-    const running = explainStarting.has(`${repo.toLowerCase()}#${number}`) || launching.has(rec.session) || run.running(rec.session)
+    // 拾うのは、この解説を始めた時刻から、同じセッションで次の解説を始めた時刻までのターン完了だけ（#926。共有のセッションで
+    // 前後の PR の brief を拾わない）。次が始まっていれば、セッションが回っていてもそれはこの PR の解説ではない
+    const following = await explains.nextOn(rec.session, rec.at)
+    const running = explainStarting.get(repo.toLowerCase()) === number || (!following && explainBusy(rec.session))
     if (!running && !rec.path) {
       const texts = (await rowsNow(7))
-        .filter((r) => entityId(r.session ?? '', r.repo ?? '', String(r.ts ?? '')) === rec.session && eventKind(r.event, r.text ?? '') === 'turn')
+        .filter((r) => entityId(r.session ?? '', r.repo ?? '', String(r.ts ?? '')) === rec.session && eventKind(r.event, r.text ?? '') === 'turn' && explainTurnInside(String(r.ts ?? ''), rec, following))
         .map((r) => r.text ?? '')
         .reverse()
       let path = ''
@@ -1752,8 +1760,8 @@ export function createApp(
       Object.assign(rec, next)
     }
     // 結果が決まっていたらアーカイブする。`path` が前の呼び出しで記録済みのぶん（この仕組みより前の解説）もここで拾う。
-    // 名前・許可モードは残すので、今のメタに重ねる
-    if (!running && (rec.path || rec.missing)) {
+    // 名前・許可モードは残すので、今のメタに重ねる。リポジトリごとの共有のセッション（#926）はほかの PR でも使うのでアーカイブしない
+    if (!running && !rec.shared && (rec.path || rec.missing)) {
       await metaStore.update(rec.session, (meta) => meta.archived_at ? meta : { ...meta, archived_at: new Date().toISOString() }).catch(() => {})
     }
     const root = await realpath(explainTmp).catch(() => '')
@@ -1767,6 +1775,44 @@ export function createApp(
    * （人が決めた。許可を聞かずに最後まで回す。スキルは読むだけと決めているが、PR の本文・コメントは他人が書けるので、
    * 指示の差し込みに乗せられると聞かれずに通る。そのぶんは承知のうえ）
    */
+  /**
+   * リポジトリの解説のセッション（#926）に `/brief-pr <URL>` を返信と同じ `launch()` で送る。使い回せれば空、だめなら理由
+   * （呼ぶ側は新しいセッションを作って表を差し替える）。使い回さないのは: 人が手でアーカイブした・記録の窓に無い・別のマシン・
+   * 端末で開いている（人が使っている）・読み直す量が `EXPLAIN_SESSION_MAX_TOKENS` を超えた・`launch()` が断った（`replyBlockedReason()` など）。
+   * 許可モードはメタに書いてあるもの（作ったときの `bypassPermissions`）がそのまま続く。権限のフラグは足さない
+   */
+  /** そのセッションの最後のターン完了の行の `ts`（無ければ空） */
+  const lastTurnTs = (rows: readonly FeedRow[], id: string): string => {
+    let last = ''
+    for (const r of rows) {
+      if (entityId(r.session ?? '', r.repo ?? '', String(r.ts ?? '')) !== id || eventKind(r.event, r.text ?? '') !== 'turn') continue
+      const ts = String(r.ts ?? '')
+      if (!last || Date.parse(ts) > Date.parse(last)) last = ts
+    }
+    return last
+  }
+  const reuseExplain = async (req: IncomingMessage, id: string, url: string): Promise<string> => {
+    if ((await metaStore.get(id))?.archived_at) return '人がアーカイブした'
+    const { sessions } = await store.sessions(QUEUE_DAYS)
+    const session = sessions.find((s) => s.id === id)
+    if (!session) return '記録の窓に無い'
+    if (isRemoteHost(session.host, selfHost())) return '別のマシンのセッション'
+    if (await terminalOf(session)) return '端末で開いている'
+    const tokens = (await progress.read(session)).context_tokens
+    if (tokens > EXPLAIN_SESSION_MAX_TOKENS) return `読み直す量が ${tokens} トークンで上限を超えた`
+    const out = await launch(id, explainPrompt(url), [], { days: QUEUE_DAYS, replaceTyped: false, forceProcess: true, url: selfUrl(req), queue: false })
+    if (out.status !== 202) return `起こせなかった（${'error' in out.body ? out.body.error : out.status}）`
+    return ''
+  }
+  /**
+   * POST /api/prs/<owner>/<repo>/<番号>/explain（#881）。**人が押したときだけ** `/brief-pr <PR の URL>` を Claude のセッションで回す
+   * （SAI のセッションとして一覧に並び、途中経過・許可・失敗はそのセッションの画面と要対応に出る）。URL は `gh` で読んだ PR のもの
+   * で、リクエストからは受けない。**リポジトリごとに解説のセッションを 1 つ持ち、2 回目からはそれを resume して使い回す**（#926）。
+   * 使い回せなければ新しいセッションを作って表を差し替える。同じリポジトリでは 1 本ずつ（回っている間は別の PR でも 409）。
+   * 新しく起こすのは返信と同じ `newSessionCommand()` で、**許可モードは `bypassPermissions`**
+   * （人が決めた。許可を聞かずに最後まで回す。スキルは読むだけと決めているが、PR の本文・コメントは他人が書けるので、
+   * 指示の差し込みに乗せられると聞かれずに通る。そのぶんは承知のうえ）
+   */
   const postPrExplain = async (res: ServerResponse, req: IncomingMessage, filled: readonly SessionSummary[], known: string[], rest: string) => {
     const parts = rest.split('/')
     const [owner = '', name = '', n = ''] = parts
@@ -1774,29 +1820,48 @@ export function createApp(
     if (!repo || !isPrNumber(n)) return error(res, 404, 'not found')
     if (!prs.available) return error(res, 404, 'gh を使わない設定です（SAI_GH=0）')
     const number = Number(n)
-    const key = `${repo.toLowerCase()}#${number}`
+    const repoKey = repo.toLowerCase()
     const had = await explains.get(repo, number)
-    if (explainStarting.has(key) || (had && (launching.has(had.session) || run.running(had.session)))) return error(res, 409, 'この PR の解説はいま作っています')
+    const shared = await explainSessions.get(repo)
+    const starting = explainStarting.get(repoKey)
+    const sharedBusy = !!shared && explainBusy(shared.session)
+    // この PR の前の解説（#926 より前の、PR ごとのセッション）がまだ回っている
+    const ownBusy = !!had && had.session !== shared?.session && explainBusy(had.session)
+    if (starting !== undefined || sharedBusy || ownBusy) {
+      const same = starting === number || (sharedBusy && shared.number === number) || ownBusy
+      return error(res, 409, same ? 'この PR の解説はいま作っています' : 'ほかの PR の解説を回しています（終わってから押してください）')
+    }
     const from = explainFrom(filled, repo)
     if (!from) return error(res, 400, 'このマシンにこのリポジトリの記録のある worktree が無いので、解説を作れません')
-    explainStarting.add(key)
+    explainStarting.set(repoKey, number)
     try {
-      const place = await explainPlace(from)
-      if ('reason' in place) return error(res, 400, place.reason)
       const view = await prs.view(repo, number)
       if (!view) return error(res, 502, 'gh で PR を読めませんでした')
-      const session = randomUUID()
-      const id = entityId(session, place.repo, '')
-      const meta: SessionMeta = { name: `PR #${number} の解説`, permission_mode: EXPLAIN_PERMISSION_MODE }
-      await metaStore.set(id, meta)
-      const failed = await spawnNewClaude(req, id, session, place.cwd, explainPrompt(view.pr.url), meta)
-      if (failed) return error(res, 500, failed)
+      // 始めた時刻は起こす前に決める（このターンの行はこれより後に来る。結果を拾う窓の始まり）
+      const at = new Date().toISOString()
+      // 使い回すセッションの、いまの最後のターン完了。このターンの結果はこれより後から拾い、前の解説の結果はここまでで切る
+      const after = shared ? lastTurnTs(await rowsNow(QUEUE_DAYS), shared.session) : ''
+      const why = shared ? await reuseExplain(req, shared.session, view.pr.url) : ''
+      let id = shared && !why ? shared.session : ''
+      const reused = !!id
+      if (!id) {
+        if (why) await appendFile(join(store.directory, 'reply.log'), `--- ${at} ${shared?.session} の解説のセッションを使い回さない（${why}）。新しいセッションを作る\n`).catch(() => {})
+        const place = await explainPlace(from)
+        if ('reason' in place) return error(res, 400, place.reason)
+        const session = randomUUID()
+        id = entityId(session, place.repo, '')
+        const meta: SessionMeta = { name: `${repo} の PR の解説`, permission_mode: EXPLAIN_PERMISSION_MODE }
+        await metaStore.set(id, meta)
+        const failed = await spawnNewClaude(req, id, session, place.cwd, explainPrompt(view.pr.url), meta)
+        if (failed) return error(res, 500, failed)
+      }
       agents.launched(id, undefined)
-      const rec = { session: id, head_sha: view.pr.head_sha, at: new Date().toISOString(), path: '' }
+      await explainSessions.set(repo, { session: id, number, at }).catch(() => {})
+      const rec = { session: id, head_sha: view.pr.head_sha, at, path: '', shared: true, after: reused ? after : '' }
       await explains.set(repo, number, rec).catch(() => {})
       return json(res, { explain: explainView(rec, { running: true, exists: false, head: view.pr.head_sha }) } satisfies PrExplainResponse, 202)
     } finally {
-      explainStarting.delete(key)
+      explainStarting.delete(repoKey)
     }
   }
   /**

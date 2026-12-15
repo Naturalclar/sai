@@ -71,7 +71,7 @@ C-c / SIGTERM では必ず終わる（#296。`main.ts` の `shutdown()`）。
 ### tailnet の `sai_usage`（#927）
 
 - `/mcp` の読むツール `sai_usage`（`server/mcp/mcpRoutes.ts`）は、`UsageStore` の値を `server/local/usageSnapshot.ts` の `usageSnapshot()`（純粋関数）で `{ observed_at, host, providers: { claude, codex, grok } }` の形にして、JSON の文字列で返す。読み方は別に持たない。枠は `windows`（`kind` は `windowKind()`: 300 分 = `five_hour`、10080 分 = `seven_day`、ほかは `<分>m`）、Claude は上限中なら `limited`、Codex は `plan_type`。値が無ければ `windows: []`・`observed_at: null`（作らない）。戻る時刻を過ぎた値・古い値も観測時刻つきでそのまま返す（画面の `windowExpired()` は通さない）。
-- **`refresh: true` は app-server を起こさない**: `UsageStore.refresh({ spawn: false })` → `CodexLiveUsage.read(false)` → `CodexApp.readRateLimits({ spawn: false })` は、繋いでいれば `account/rateLimits/read` を聞き、繋いでいなければ `rateLimitsSeen()` を返す。起こすのは人が押す `POST /api/usage/refresh`（`spawn` の既定 true）だけのまま（#832）。`REFRESH_MIN_MS` の間引きは共有。
+- **`refresh: true` は app-server を起こさない**: `UsageStore.refresh({ spawn: false })` → `CodexLiveUsage.read(false)` → `CodexApp.readRateLimits({ spawn: false })` は、繋いでいれば `account/rateLimits/read` を聞き、繋いでいなければ `rateLimitsSeen()` を返す。起こすのは人が押す `POST /api/usage/refresh`（`spawn` の既定 true）だけのまま（#832）。`REFRESH_MIN_MS` の間引きは人の口と別に数える（`quietAskedAt`。共有すると、tailnet から 10 秒より短い間隔で呼ばれ続けたときに人のボタンが効かなくなる）。
 - セッションの数は `readSessionCounts()` が置き場の**更新時刻だけ**を見る（中身・題名は読まない）。ID ごとに一番新しい時刻にまとめ、`countSessions()` が `active`（`ACTIVE_MS` = 15 分以内）・`today`（Asia/Tokyo の今日。`localDate()`）・`total` を数える。
   - Claude: `~/.claude/projects/<プロジェクト>/<ID>.jsonl`（その下のサブエージェントの transcript は数えない）
   - Codex: `CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`（ID は名前の末尾の UUID）

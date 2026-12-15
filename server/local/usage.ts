@@ -243,6 +243,8 @@ export class UsageStore {
   private codexLive: CodexLiveUsage | null = null
   /** 最後に app-server に聞いた時刻（`REFRESH_MIN_MS` の間引き） */
   private askedAt = -Infinity
+  /** 最後に起こさない口（tailnet の `sai_usage`。#927）で聞いた時刻。人の口の間引きとは別に数える */
+  private quietAskedAt = -Infinity
 
   // パラメータプロパティは server/tsconfig.json の erasableSyntaxOnly で使えないので、素直に代入する。
   // 置き場には既定値を持たせない（#275）。持たせるとテストが省略したときに本物のホームを黙って読み、
@@ -285,8 +287,11 @@ export class UsageStore {
     // 読みかけがあれば、それが終わってから読み直す（古い読みを返さない）
     await this.pending?.catch(() => {})
     const at = this.now()
-    const ask = at - this.askedAt >= REFRESH_MIN_MS || at < this.askedAt
-    if (ask) this.askedAt = at
+    // 間引きは人の口と tailnet の口（#927）で分ける。分けないと、10 秒より短い間隔で呼ばれ続けたときに人の「いま取り直す」が効かなくなる
+    const last = spawn ? this.askedAt : this.quietAskedAt
+    const ask = at - last >= REFRESH_MIN_MS || at < last
+    if (ask && spawn) this.askedAt = at
+    if (ask && !spawn) this.quietAskedAt = at
     this.pending = this.read(at, ask, spawn).finally(() => {
       this.pending = null
     })

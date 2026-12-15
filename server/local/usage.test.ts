@@ -222,12 +222,15 @@ test('UsageStore: Codex は rollout と app-server の新しいほうを採る�
   now += REFRESH_MIN_MS
   await store.refresh()
   assert.equal(calls.read, 2)
-  // tailnet の sai_usage（#927）は起こさない口で聞く。間引きは人の「いま取り直す」と共有
-  now += REFRESH_MIN_MS
+  // tailnet の sai_usage（#927）は起こさない口で聞く。間引きは人の口と別に数える
   await store.refresh({ spawn: false })
   now += 1000
+  await store.refresh({ spawn: false })
+  assert.deepEqual(calls.spawns, [true, true, false], '起こさない口も 10 秒に 1 回まで')
+  now += REFRESH_MIN_MS
+  await store.refresh({ spawn: false })
   await store.refresh()
-  assert.deepEqual(calls.spawns, [true, true, false], '人が押したときだけ起こしてよい。間引きの間は聞き直さない')
+  assert.deepEqual(calls.spawns, [true, true, false, false, true], 'tailnet から続けて呼ばれても、人の「いま取り直す」は効く')
 })
 
 test('UsageStore: rollout のほうが新しければ rollout。app-server が聞けない・繋いでいないときも rollout のまま（#832）', async () => {

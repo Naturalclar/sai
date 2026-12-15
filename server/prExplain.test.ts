@@ -296,6 +296,10 @@ test('次の PR を始めたら、前の PR の解説はそれまでのターン
 
 test('人がアーカイブしたら、次の解説は新しいセッションを作って表を差し替える（#926）', async () => {
   const old = runner.started[0]!.id
+  // 前のセッションで PR 14 を回し、HTML の無いまま終わった
+  assert.equal((await post('/api/prs/o/known/14/explain')).status, 202)
+  runner.busy.delete(old)
+  assert.equal((await detail(14)).explain?.state, 'failed')
   await fetch(`${base}/api/sessions/${encodeURIComponent(old)}/meta`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived_at: new Date().toISOString() }) })
   const res = await post('/api/prs/o/known/12/explain')
   assert.equal(res.status, 202)
@@ -303,6 +307,10 @@ test('人がアーカイブしたら、次の解説は新しいセッション�
   assert.notEqual(fresh, old)
   assert.ok(!runner.started.at(-1)!.cmd.args.includes('--resume'), '新しいセッション')
   runner.busy.delete(fresh)
+  // 使い回さなかった前のセッションで人が「続けて」と返し、PR 14 の HTML ができたら拾う（差し替えで窓を閉じない。#936 の再レビュー）
+  const path14 = await brief('brief-pr-fourteen')
+  await appendFile(join(feedDir, `${localDate(new Date().toISOString())}.jsonl`), `${JSON.stringify(row(new Date(Date.now() + 5000), old.split('@')[0]!, { repo: 'known', cwd: repoDir, project: 'o/known', remote: 'https://github.com/o/known', text: `📄 [brief.html を開く](file://${path14})` }))}\n`)
+  assert.equal((await detail(14)).explain?.state, 'ready')
   // 次はその新しいセッションを使い回す。新しいセッションは記録の窓に行が来てからでないと続けられないので、最初の行を置く
   await appendFile(join(feedDir, `${localDate(new Date().toISOString())}.jsonl`), `${JSON.stringify(row(new Date(Date.now() + 6000), fresh.split('@')[0]!, { repo: 'known', cwd: repoDir, project: 'o/known', remote: 'https://github.com/o/known', text: '作り物の返答' }))}\n`)
   assert.equal((await post('/api/prs/o/known/13/explain')).status, 202)

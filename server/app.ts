@@ -1838,11 +1838,13 @@ export function createApp(
       const at = new Date().toISOString()
       // 使い回すセッションの、いまの最後のターン完了。このターンの結果はこれより後から拾い、前の解説の結果はここまでで切る
       const after = shared ? lastTurnTs(await rowsNow(QUEUE_DAYS), shared.session) : ''
-      // 同じセッションのまだ結果の決まっていない前の解説の窓を、ここで閉じる（あとで記録が上書きされても、次の PR の brief を拾わない）
-      if (shared) await explains.close(shared.session, after).catch(() => {})
       const why = shared ? await reuseExplain(req, shared.session, view.pr.url) : ''
       let id = shared && !why ? shared.session : ''
       const reused = !!id
+      // 使い回したときだけ、同じセッションのまだ結果の決まっていない前の解説の窓を閉じる（あとで記録が上書きされても、次の PR の
+      // brief を拾わない）。線は起こす前に取った `after`。使い回さなかったセッションには次の解説を送らないので閉じない
+      // （そこで人が「続けて」と返して前の解説ができたら拾えるように。#936 の再レビュー）
+      if (reused) await explains.close(id, after).catch(() => {})
       // 使い回せずに差し替える前のセッションは、アーカイブして一覧に溜めない（人がアーカイブした・端末で開いて使っているものは触らない）
       if (shared && why && why !== EXPLAIN_ARCHIVED && why !== EXPLAIN_IN_TERMINAL && !explainBusy(shared.session)) {
         await metaStore.update(shared.session, (meta) => meta.archived_at ? meta : { ...meta, archived_at: new Date().toISOString() }).catch(() => {})

@@ -84,6 +84,7 @@ HTTP 成功時は result.content 内の text を読みます。接続失敗、HT
 | `sai_suggest` | `draft` | 宛先のセッションの入力欄に「案」を置く（#565。送らない・ターンを起こさない。人が画面で入れて送るか捨てる） |
 | `sai_send` | `send` | 別のセッションに頼む・聞く（相手が処理中なら終わってから回る） |
 | `sai_wait` | `send` | `sai_send` の返答を待つ（最大 120 秒。まだならもう一度呼ぶ） |
+| `sai_inbox` | `send` | 自分が `sai_send` で送って、まだ受け取っていないもの（`pending` / `done` / `failed`）を JSON で一覧する（#929）。各項目は `message_id`・`to`（`id` と `name`）・`sent_at`・`status`・`completed_at`・`text`（`sai_wait` と同じ長さで切る）・`error`。**読むだけでは受け取ったことにしない**（落ちても取り直せる）。受け取りは `sai_wait` か、`ack` に渡した自分の `done` / `failed` の id。`since`（ISO の時刻）・`limit`（既定 20、最大 50。古い順。続きがあれば `more: true`）。返すのは `sai_wait` と同じ鍵（呼び出し元）で送った分だけで、呼び出し元を 1 人に決められない（名前の無いタグ付きの端末）なら断る。送った記録は全体で 500 件、返答は 90 日の行から引く。サーバを立て直しても残る（`agent-messages.json`） |
 | `sai_record` | `send` | 外部エージェント（`muse` / `grokbot` / `dots`）の会話を 1 ターン記録してセッション一覧に並べる。新しい scope は作らず `send` を流用する（ACL の書き換え不要。記録だけでターンは起こさず、SAI から返信もできない） |
 
 - **ループバックからの直アクセスと tailnet のユーザーは `read` と `draft` だけ**（画面で見られる範囲と同じ。`draft` は入力欄に置くだけで、送るのは画面の人）

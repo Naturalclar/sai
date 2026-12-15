@@ -3610,7 +3610,7 @@ export function createApp(
    * （忘れたら量の差では断らない）。別のリポジトリの相手の量は一覧に出していないので、覚えない
    */
   const seenContext = new Map<string, Map<string, number>>()
-  const { agentRefusal, agentFrom, holdingsOf, startAskRefusal, messageCompactOf, agentSessions, agentSend, drainBacklog, scheduleBacklog, pendingRepliesOf, afterOf, agentResult, agentWaitingOf, agentWait, agentActivityOf, agentStop, agentCheck } = createAgentRoutes({
+  const { agentRefusal, agentFrom, holdingsOf, startAskRefusal, messageCompactOf, agentSessions, agentSend, drainBacklog, scheduleBacklog, pendingRepliesOf, afterOf, agentResult, agentInbox, agentWaitingOf, agentWait, agentActivityOf, agentStop, agentCheck } = createAgentRoutes({
     store,
     run,
     launching,
@@ -3687,6 +3687,7 @@ export function createApp(
     holdingsOf,
     startAskRefusal,
     agentResult,
+    agentInbox,
     json,
     error,
     readJson,

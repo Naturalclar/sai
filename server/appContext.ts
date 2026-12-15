@@ -13,6 +13,7 @@ import type { SuggestionStore } from './mcp/suggestions.ts'
 import type { MetaStore } from './meta/meta.ts'
 import type { SettingsStore } from './meta/settings.ts'
 import type { AgentMessage, AgentMessages } from './reply/agentMessages.ts'
+import type { AgentInboxEntry } from './reply/agentRoutes.ts'
 import type { CodexApp } from './reply/codexAppServer.ts'
 import type { LoopStore } from './reply/loops.ts'
 import type { OpencodeApp } from './reply/opencodeServer.ts'
@@ -140,6 +141,8 @@ export interface AppContext {
   startAskRefusal: (holding: SessionHolding | undefined, context: number, seen: number, hidden: boolean) => string
   /** 送ったメッセージの返答。まだなら null */
   agentResult: (message: AgentMessage) => Promise<AgentWaitResponse | null>
+  /** 送り元の受け箱（#929）。状態・返答の本文・時刻。受け取ったことにはしない */
+  agentInbox: (messages: readonly AgentMessage[]) => Promise<AgentInboxEntry[]>
   // ---- HTTP の小物（app.ts のものをそのまま渡す）
   json: (res: ServerResponse, payload: unknown, status?: number) => void
   error: (res: ServerResponse, status: number, message: string) => void

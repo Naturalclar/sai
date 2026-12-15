@@ -31,6 +31,11 @@ export interface McpAccess {
   /** 誰か。送った文の見出しに出し、送った回数と `sai_wait` の本人確認の鍵にする */
   caller: string
   /**
+   * 呼び出し元を 1 人に決められたか（#929）。tailnet のユーザーはログイン名、タグ付きの端末はノード名があるとき。
+   * ループバックと名前の無いタグ付きの端末は false（`caller` が共通の文字になり、ほかの呼び出し元と見分けられない）
+   */
+  identified: boolean
+  /**
    * 許可を聞かないモード（Auto mode・素通し）のセッションにも送ってよいリポジトリ（`owner/repo` を小文字で。#922）。
    * capability に書いたものだけで、既定は空（ループバック・capability の無い tailnet のユーザーには付かない）
    */
@@ -89,11 +94,12 @@ export function parseMcpCaps(caps: CapMap): { scopes: Set<McpScope>; origins: Se
  * - タグ付きの端末: capability に書いたものだけ（無ければ何も使えない）
  */
 export function mcpAccess(who: Identity): McpAccess {
-  if (who.kind === 'local') return { scopes: new Set(['read', 'draft']), origins: new Set(), caller: 'このマシン', unattendedProjects: new Set() }
+  if (who.kind === 'local') return { scopes: new Set(['read', 'draft']), origins: new Set(), caller: 'このマシン', identified: false, unattendedProjects: new Set() }
   const granted = parseMcpCaps(who.caps)
   if (who.kind === 'tailnet') {
     granted.scopes.add('read')
     granted.scopes.add('draft')
   }
-  return { scopes: granted.scopes, origins: granted.origins, unattendedProjects: granted.unattendedProjects, caller: who.kind === 'tailnet' ? who.login : `タグ付きの端末 ${who.node || '(名前なし)'}` }
+  const identified = who.kind === 'tailnet' ? !!who.login : !!who.node
+  return { scopes: granted.scopes, origins: granted.origins, unattendedProjects: granted.unattendedProjects, caller: who.kind === 'tailnet' ? who.login : `タグ付きの端末 ${who.node || '(名前なし)'}`, identified }
 }

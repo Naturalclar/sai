@@ -41,6 +41,20 @@ import type { CodexDaemonWatch, DaemonThreadState } from './codexDaemon.ts'
 export const AGENT_GONE_MS = 60_000
 /** 上のまま返答が来なければ、これで失敗に決めて覚え、返答の行を探すのをやめる（#825 のレビュー。返答が遅れて来たら返答ありに戻せるあいだ） */
 export const AGENT_GONE_SETTLE_MS = 24 * 60 * 60_000
+/** 返答が来ないまま相手の預かりにも回っているターンにも無くなった（`agentStatuses()` が失敗に決めた）ときの、受け箱の理由（#929） */
+export const AGENT_GONE_TEXT = '相手に届いたか分からないまま返答が来ていません（送り直すか、人に確かめてください）'
+
+/** 受け箱の 1 件（#929。tailnet の `sai_inbox`）。返答の本文は `sai_wait` と同じ長さで切る */
+export interface AgentInboxEntry {
+  message_id: string
+  to: string
+  sent_at: string
+  status: 'pending' | 'done' | 'failed'
+  /** 返答のターン完了の行の時刻。`done` 以外と、行が見えないときは null */
+  completed_at: string | null
+  text: string | null
+  error: string | null
+}
 /** `overlap`（#564）の材料を覚える時間 */
 export const CHANGED_PATHS_TTL_MS = 30_000
 /** `sai_sessions` の行に PR を足すとき、まだ 1 回も引いていないリポジトリを待つ長さ（#727。前の結果があれば待たない） */
@@ -722,6 +736,26 @@ export function createAgentRoutes(ctx: AgentRoutesContext) {
     const failure = agentFailure(message)
     return failure ? { ...base, status: 'failed', error: failure } : null
   }
+  /**
+   * 送り元の受け箱（#929。tailnet の `sai_inbox`）。状態は画面の枠と同じ `agentStatuses()`、返答の本文と時刻は行から（`agentResult()` と同じ `replyOf()`
+   * と `clipReply()`）。行は 1 回だけ、一番古い送った時刻の日から読む。**受け取ったこと（`handed`）にはしない**
+   */
+  const agentInbox = async (messages: readonly AgentMessage[]): Promise<AgentInboxEntry[]> => {
+    const statuses = await agentStatuses(messages)
+    const done = messages.filter((m) => statuses.get(m.message_id) === 'done')
+    const oldest = Math.min(...done.map((m) => Date.parse(m.since)).map((ms) => (Number.isFinite(ms) ? ms : 0)))
+    const rows = done.length > 0 ? await rowsNow(Math.min(QUEUE_DAYS, Math.max(1, Math.ceil((Date.now() - oldest) / 86_400_000) + 1))) : []
+    return messages.map((m) => {
+      const status = statuses.get(m.message_id) ?? 'pending'
+      const base = { message_id: m.message_id, to: m.to, sent_at: m.since, status }
+      if (status === 'done') {
+        const row = replyOf(rows, m.to, m.message_id)
+        return { ...base, completed_at: row ? String(row.ts ?? '') || null : null, text: row ? clipReply(row.text ?? '') : null, error: null }
+      }
+      if (status === 'failed') return { ...base, completed_at: null, text: null, error: agentFailure(m) || AGENT_GONE_TEXT }
+      return { ...base, completed_at: null, text: null, error: null }
+    })
+  }
   /** 送ったメッセージが失敗した・止まったなら、その理由（まだなら空）。返答があるかは見ない（呼び出し側が先に見る） */
   const agentFailure = (message: AgentMessage): string => {
     // queue に渡して届かなかった分（#838。`typed` の失敗）も、送り元に返す
@@ -950,5 +984,5 @@ export function createAgentRoutes(ctx: AgentRoutesContext) {
     return json(res, payload)
   }
 
-  return { agentRefusal, agentFrom, holdingsOf, startAskRefusal, messageCompactOf, agentSessions, agentSend, drainBacklog, scheduleBacklog, pendingRepliesOf, afterOf, agentResult, agentWaitingOf, agentWait, agentActivityOf, agentStop, agentCheck }
+  return { agentRefusal, agentFrom, holdingsOf, startAskRefusal, messageCompactOf, agentSessions, agentSend, drainBacklog, scheduleBacklog, pendingRepliesOf, afterOf, agentResult, agentInbox, agentWaitingOf, agentWait, agentActivityOf, agentStop, agentCheck }
 }

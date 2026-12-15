@@ -25,6 +25,7 @@ import { row } from '../rows/aggregate.test.ts'
 import { FeedStore } from '../rows/store.ts'
 import { MCP_CAP } from './access.ts'
 import { MCP_SEND_MAX } from './sendLimit.ts'
+import { AgentMessages } from '../reply/agentMessages.ts'
 
 let dir: string
 let work: string
@@ -63,6 +64,9 @@ const whois: Record<string, WhoisInfo> = {
   '100.64.0.3': { login: 'tagged-devices', tagged: true, node: 'ci', caps: {} },
   '100.64.0.4': { login: 'tagged-devices', tagged: true, node: 'ci', caps: { [MCP_CAP]: [{ tools: ['read'] }] } },
   '100.64.0.6': { login: 'tagged-devices', tagged: true, node: 'cleanup', caps: { [MCP_CAP]: [{ tools: ['archive'] }] } },
+  '100.64.0.7': { login: 'inbox@example.com', tagged: false, node: 'inbox', caps: { [MCP_CAP]: [{ tools: ['send'] }] } },
+  '100.64.0.8': { login: 'other@example.com', tagged: false, node: 'other', caps: { [MCP_CAP]: [{ tools: ['send'] }] } },
+  '100.64.0.9': { login: 'tagged-devices', tagged: true, node: '', caps: { [MCP_CAP]: [{ tools: ['send'] }] } },
   '100.64.0.5': { login: 'orch@example.com', tagged: false, node: 'orch', caps: { [MCP_CAP]: [{ tools: ['send'], unattended_projects: ['O/R'] }] } },
 }
 /** capability の無いユーザーの端末 */
@@ -74,6 +78,12 @@ const CI = { 'X-Forwarded-For': '100.64.0.3' }
 const CI_READ = { 'X-Forwarded-For': '100.64.0.4' }
 /** send と、許可を聞かないモードの相手にも送ってよいリポジトリ（o/r）を与えたユーザーの端末（#922） */
 const UNATTENDED = { 'Tailscale-User-Login': 'orch@example.com', 'X-Forwarded-For': '100.64.0.5' }
+
+/** 受け箱（#929）を確かめる送り元と、別の送り元。送る回数の枠をほかのテストと分ける */
+const INBOX = { 'Tailscale-User-Login': 'inbox@example.com', 'X-Forwarded-For': '100.64.0.7' }
+const OTHER = { 'Tailscale-User-Login': 'other@example.com', 'X-Forwarded-For': '100.64.0.8' }
+/** 名前の無いタグ付きの端末（呼び出し元を 1 人に決められない） */
+const NAMELESS = { 'X-Forwarded-For': '100.64.0.9' }
 
 /** worktree の作りかけ（#795）。置いていない cwd は git のリポジトリでない扱い */
 const git = new FakeWorkGit()
@@ -187,7 +197,7 @@ test('/mcp: initialize は受ける版を返す。通知は 202。知らない M
 test('/mcp: 読むツールと案を置くツールはローカルと tailnet のユーザー。送る・待つは capability があるときだけ。タグ付きの端末は capability に書いたものだけ（無ければ 403）', async () => {
   assert.deepEqual(await toolNames(), LOOPBACK_TOOLS, 'ループバックは読むのと案を置くだけ（#565）')
   assert.deepEqual(await toolNames(USER), LOOPBACK_TOOLS)
-  assert.deepEqual(await toolNames(SENDER), [...LOOPBACK_TOOLS, 'sai_record', 'sai_send', 'sai_wait'].sort())
+  assert.deepEqual(await toolNames(SENDER), [...LOOPBACK_TOOLS, 'sai_inbox', 'sai_record', 'sai_send', 'sai_wait'].sort())
   assert.equal((await mcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, CI)).status, 403)
   assert.deepEqual(await toolNames(CI_READ), READ_TOOLS)
 
@@ -401,6 +411,78 @@ test('/mcp: sai_send は見出し付きで相手のターンを起動し、sai_w
 
   for (let i = 1; i < MCP_SEND_MAX; i++) assert.equal((await call('sai_send', { to: 'A1@r', text: `${i}` }, SENDER)).isError, undefined)
   assert.match((await call('sai_send', { to: 'A1@r', text: 'もう一回' }, SENDER)).text, /回まで/)
+})
+
+test('/mcp: sai_inbox は送った本人の、まだ受け取っていない返答を JSON で返す。読むだけでは受け取ったことにせず、ack と sai_wait で受け取る（#929）', async () => {
+  type Inbox = { acked: string[]; more: boolean; items: { message_id: string; to: { id: string; name: string | null }; sent_at: string; status: string; completed_at: string | null; text: string | null; error: string | null }[] }
+  const inbox = async (args: Record<string, unknown>, headers: Record<string, string>) => {
+    const r = await call('sai_inbox', args, headers)
+    assert.equal(r.isError, undefined, r.text)
+    return JSON.parse(r.text) as Inbox
+  }
+  const idOf = (text: string) => /message_id: ([0-9a-f]+)/.exec(text)?.[1] ?? ''
+  const first = idOf((await call('sai_send', { to: 'B1@r', text: '受け箱 1' }, INBOX)).text)
+  const second = idOf((await call('sai_send', { to: 'A1@r', text: '受け箱 2' }, INBOX)).text)
+  const others = idOf((await call('sai_send', { to: 'B1@r', text: 'ほかの人の' }, OTHER)).text)
+  assert.ok(first && second && others)
+
+  // 送ったばかりはどちらも返答待ち。ほかの呼び出し元の分は見えない
+  let got = await inbox({}, INBOX)
+  assert.deepEqual(got.items.map((i) => [i.message_id, i.status]), [[first, 'pending'], [second, 'pending']])
+  assert.equal(got.items[0]!.to.id, 'B1@r')
+  assert.equal(typeof got.items[0]!.to.name, 'string', '名前は sai_sessions と同じ呼び名（表示名 → 題名 → id）')
+  assert.equal(got.items[0]!.completed_at, null)
+  assert.ok(!JSON.stringify(got).includes(others), 'ほかの送り元のメッセージは返さない')
+  assert.deepEqual((await inbox({}, OTHER)).items.map((i) => i.message_id), [others])
+
+  // 相手のターンが終わると返答の本文と時刻が載る。**読むだけでは受け取ったことにしない**（何度呼んでも残る）
+  await appendFile(feedFile, JSON.stringify(row(new Date(), 'B1', { repo: 'r', cwd: work, project: 'o/r', user_text: deliveredFromTailnet('inbox@example.com', first, '受け箱 1'), text: '受け箱の返答' })) + '\n')
+  await appendFile(feedFile, JSON.stringify(row(new Date(), 'B1', { repo: 'r', cwd: work, project: 'o/r', user_text: deliveredFromTailnet('other@example.com', others, 'ほかの人の'), text: 'ほかの人への返答' })) + '\n')
+  for (let i = 0; i < 2; i++) {
+    got = await inbox({}, INBOX)
+    const done = got.items.find((x) => x.message_id === first)!
+    assert.equal(done.status, 'done')
+    assert.equal(done.text, '受け箱の返答')
+    assert.ok(done.completed_at)
+  }
+  assert.ok(!JSON.stringify(got).includes('ほかの人への返答'), 'ほかの送り元の返答は返さない')
+  const saved = JSON.parse(await readFile(join(dir, 'agent-messages.json'), 'utf-8')) as { messages: { message_id: string; handed_at?: string }[] }
+  assert.equal(saved.messages.find((m) => m.message_id === first)?.handed_at, undefined, '受け箱を読んでも handed にしない')
+
+  // since・limit
+  assert.equal((await inbox({ since: new Date(Date.now() + 60_000).toISOString() }, INBOX)).items.length, 0)
+  const one = await inbox({ limit: 1 }, INBOX)
+  assert.deepEqual([one.items.length, one.more], [1, true])
+  assert.equal((await call('sai_inbox', { since: 'きのう' }, INBOX)).isError, true)
+
+  // ack: 自分の、返答の決まったものだけ。ほかの人の id・返答待ちは受け取りにしない
+  got = await inbox({ ack: [first, second, others] }, INBOX)
+  assert.deepEqual(got.acked, [first])
+  assert.deepEqual(got.items.map((i) => i.message_id), [second])
+  assert.deepEqual((await inbox({}, OTHER)).items.map((i) => i.message_id), [others], 'ほかの人の分は ack で消えない')
+
+  // sai_wait で受け取った分も消える（今までどおり）
+  await appendFile(feedFile, JSON.stringify(row(new Date(), 'A1', { repo: 'r', cwd: work, project: 'o/r', user_text: deliveredFromTailnet('inbox@example.com', second, '受け箱 2'), text: '2 つめの返答' })) + '\n')
+  assert.equal((await call('sai_wait', { message_id: second, wait_seconds: 0 }, INBOX)).text, '2 つめの返答')
+  assert.equal((await inbox({}, INBOX)).items.length, 0)
+
+  // 呼び出し元を 1 人に決められない（名前の無いタグ付きの端末）なら一覧を返さない
+  const nameless = await call('sai_inbox', {}, NAMELESS)
+  assert.equal(nameless.isError, true)
+  assert.doesNotMatch(nameless.text, /message_id/)
+  // send の無い呼び出し元には出さない
+  assert.ok(!(await toolNames(USER)).includes('sai_inbox'))
+})
+
+test('sai_inbox の受け箱は agent-messages.json から読み直せる（サーバを立て直しても、受け取っていない分が残る。#929）', async () => {
+  const third = /message_id: ([0-9a-f]+)/.exec((await call('sai_send', { to: 'B1@r', text: '立て直しの前' }, OTHER)).text)?.[1] ?? ''
+  assert.ok(third)
+  const reloaded = new AgentMessages(join(dir, 'agent-messages.json'))
+  assert.deepEqual(
+    reloaded.unhanded('mcp:other@example.com', 0).map((m) => m.message_id).filter((id) => id === third),
+    [third],
+    '読み直した記録にも、受け取っていないまま残る（受け箱はこれをそのまま引く）',
+  )
 })
 
 test('/mcp: capability の unattended_projects に書いたリポジトリだけ、許可を聞かないモード（Auto mode・素通し）のセッションにも sai_send で送れる（#922）', async () => {

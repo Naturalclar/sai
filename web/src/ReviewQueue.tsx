@@ -21,6 +21,7 @@ export function ReviewQueue({ view, error }: { view: ReviewSnapshotView | null; 
       <div className="pr-repo review-queue">
         <h2>レビュー待ち</h2>
         <div className="none">{view.note || '見張りの写しがありません'}</div>
+        {error && <div className="none warn">読み直せませんでした: {error}</div>}
       </div>
     )
   }
@@ -38,6 +39,7 @@ export function ReviewQueue({ view, error }: { view: ReviewSnapshotView | null; 
           {stale && '・古い'}
         </span>
       </h2>
+      {error && <div className="none warn">読み直せませんでした（表示は前に読んだもの）: {error}</div>}
       {view.note && <div className="none warn">{view.note}</div>}
       {groups.length === 0 && <div className="none">レビュー待ちの PR はありません</div>}
       {groups.map((g) => (
@@ -46,8 +48,9 @@ export function ReviewQueue({ view, error }: { view: ReviewSnapshotView | null; 
             {g.label}
             <span className="n">{g.items.length}</span>
           </h3>
-          {g.items.map((it) => (
-            <ReviewQueueRow key={`review:${it.repo}#${it.number ?? ''}:${it.url ?? ''}`} item={it} now={now} />
+          {g.items.map((it, i) => (
+            // 番号も URL も無い項目は同じ鍵になりうるので、そのときだけ並びの位置で分ける
+            <ReviewQueueRow key={it.number === null && it.url === null ? `review:${it.repo}:at${i}` : `review:${it.repo}#${it.number ?? ''}:${it.url ?? ''}`} item={it} now={now} />
           ))}
         </div>
       ))}

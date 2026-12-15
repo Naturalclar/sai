@@ -1,5 +1,5 @@
 import { RefreshButton } from './RefreshButton'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, type PrsResponse, type ReviewSnapshotView } from './api'
 import { useLocalState } from './hooks'
 import { BackLink } from './BackLink'
@@ -28,10 +28,14 @@ export function PrListView({ onStatus, onOpenSidebar }: Pick<PaneProps, 'onStatu
   const [ui, setUi] = useLocalState<{ requested: boolean }>('sai.prs', { requested: false })
   const [reviews, setReviews] = useState<{ view: ReviewSnapshotView | null; error: string }>({ view: null, error: '' })
 
+  // 後から投げた取得の答えだけを使う（開いたときの取得が「更新」より遅く返っても、新しい写しを古いもので上書きしない）
+  const reviewsSeq = useRef(0)
   const loadReviews = useCallback((fresh: boolean, alive: () => boolean = () => true) => {
+    const seq = ++reviewsSeq.current
+    const mine = () => alive() && seq === reviewsSeq.current
     void api.reviews(fresh).then(
-      (view) => alive() && setReviews({ view, error: '' }),
-      (err: unknown) => alive() && setReviews((r) => ({ view: r.view, error: err instanceof Error ? err.message : String(err) })),
+      (view) => mine() && setReviews({ view, error: '' }),
+      (err: unknown) => mine() && setReviews((r) => ({ view: r.view, error: err instanceof Error ? err.message : String(err) })),
     )
   }, [])
 

@@ -37,6 +37,7 @@ test('reviewState: 写しが無いのと、0 件の写しを分ける。壊れ�
   assert.equal(reviewState(view({ note: '見張りの写しがありません' })), 'missing')
   assert.equal(reviewState(view({ observed_at: '2026-12-15T08:00:00Z' })), 'list', '0 件の写し')
   assert.equal(reviewState(view({ observed_at: '2026-12-15T08:00:00Z', note: '読めないので前の写し' })), 'list')
+  assert.equal(reviewState(view({})), 'list', '理由の無い写しは時刻が無くても一覧（「最終取得 不明・古い」で出る）')
 })
 
 test('reviewStale: 見張りは 1 時間ごと。2 時間を超えたら古い、時刻が読めなければ古い扱い（#933）', () => {

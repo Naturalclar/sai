@@ -310,6 +310,28 @@ test('人がアーカイブしたら、次の解説は新しいセッション�
   runner.busy.delete(fresh)
 })
 
+test('次の PR の記録が上書きされても、前の PR の窓は始めたときに閉じたまま（#926 のレビュー）', async () => {
+  const appendDone = async (id: string, ms: number, text: string) =>
+    appendFile(join(feedDir, `${localDate(new Date().toISOString())}.jsonl`), `${JSON.stringify(row(new Date(Date.now() + ms), id.split('@')[0]!, { repo: 'known', cwd: repoDir, project: 'o/known', remote: 'https://github.com/o/known', text }))}\n`)
+  // PR 20 を回し、HTML の無いまま終わった
+  const res = await post('/api/prs/o/known/20/explain')
+  assert.equal(res.status, 202)
+  const id = ((await res.json()) as PrExplainResponse).explain.session
+  await appendDone(id, 8000, '作り物の返答（HTML なし）')
+  runner.busy.delete(id)
+  assert.equal((await detail(20)).explain?.state, 'failed')
+  // PR 21 を回して HTML ができ、もう一度 PR 21 を回した（PR 21 の記録が上書きされる）
+  assert.equal((await post('/api/prs/o/known/21/explain')).status, 202)
+  const path = await brief('brief-pr-twenty-one')
+  await appendDone(id, 10_000, `📄 [brief.html を開く](file://${path})`)
+  runner.busy.delete(id)
+  assert.equal((await detail(21)).explain?.state, 'ready')
+  assert.equal((await post('/api/prs/o/known/21/explain')).status, 202)
+  runner.busy.delete(id)
+  // PR 20 は PR 21 の brief を拾わない
+  assert.equal((await detail(20)).explain?.state, 'failed')
+})
+
 test('explainTurnInside: 始めたときの最後のターン完了より後、次の解説の始めたときの最後のターン完了まで（#926）', () => {
   const rec = { at: '2026-12-15T10:00:00.500Z', after: '2026-12-15T09:59:00+00:00' }
   const next = { at: '2026-12-15T11:00:00.500Z', after: '2026-12-15T10:30:00+00:00' }

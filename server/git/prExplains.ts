@@ -63,6 +63,11 @@ export interface PrExplainRecord {
    * 前の解説の結果はこれまでのターン完了から拾う（記録の時刻は秒までなので、開始の時刻で切ると同じ秒の行を取り違える）
    */
   after?: string
+  /**
+   * 同じセッションで次の解説を始めたときに閉じた窓の上の線（#926。そのときの最後のターン完了の時刻）。閉じていなければ無い。
+   * 記録は PR ごとに上書きされるので、次の記録から引くとずれる。始めたときに前の記録へ書いて固定する
+   */
+  until?: string
 }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
@@ -73,7 +78,7 @@ export function explainRecordFrom(v: unknown): PrExplainRecord | null {
   const session = str(o.session)
   const head_sha = str(o.head_sha)
   if (!session || !head_sha) return null
-  return { session, head_sha, at: str(o.at), path: str(o.path), ...(o.missing === true ? { missing: true } : {}), ...(o.shared === true ? { shared: true } : {}), ...(typeof o.after === 'string' ? { after: o.after } : {}) }
+  return { session, head_sha, at: str(o.at), path: str(o.path), ...(o.missing === true ? { missing: true } : {}), ...(o.shared === true ? { shared: true } : {}), ...(typeof o.after === 'string' ? { after: o.after } : {}), ...(typeof o.until === 'string' ? { until: o.until } : {}) }
 }
 
 /** 配る口の鍵（パスの sha1 の頭 16 桁）。パスそのものは URL に出さない */
@@ -187,6 +192,28 @@ export class PrExplainStore {
       if (!next || t < Date.parse(next.at)) next = rec
     }
     return next
+  }
+
+  /**
+   * そのセッションで窓の閉じていない共有の記録に `until` を書く（#926。次の解説を始める前に呼ぶ）。
+   * 結果の決まった（`path` のある）記録も閉じる（人が後で返しても動かない）
+   */
+  async close(session: string, until: string): Promise<void> {
+    const entries = await this.load()
+    let changed = false
+    for (const rec of entries.values()) {
+      if (rec.session !== session || !rec.shared || rec.until !== undefined) continue
+      rec.until = until
+      changed = true
+    }
+    if (!changed) return
+    const job = this.writing.then(async () => {
+      const tmp = `${this.path}.${process.pid}.tmp`
+      await writeFile(tmp, JSON.stringify(Object.fromEntries(entries), null, 2) + '\n', 'utf-8')
+      await rename(tmp, this.path)
+    })
+    this.writing = job.catch(() => {})
+    await job
   }
 
   /** 配る口の鍵から、見つけた `brief.html` のパスを引く。無ければ空 */

@@ -301,6 +301,9 @@ const PR_EXPLAIN_SUFFIX = '/explain'
 const PR_EXPLAIN_PATH = '/api/pr-explain/'
 /** 解説のセッションの許可モード（人が決めた。許可を聞かずに最後まで回す） */
 const EXPLAIN_PERMISSION_MODE = 'bypassPermissions'
+/** 解説のセッションを使い回さない理由のうち、差し替えても前のセッションをアーカイブしないもの（#926） */
+const EXPLAIN_ARCHIVED = '人がアーカイブした'
+const EXPLAIN_IN_TERMINAL = '端末で開いている'
 /** 設定 body の上限 */
 export const MAX_SETTINGS_BYTES = 4 * 1024
 /** レビューの投稿（#526）の body の上限。文字数の上限（shared/prReview.ts）は parseReviewRequest() が見る */
@@ -1746,7 +1749,8 @@ export function createApp(
     if (!rec) return undefined
     // 拾うのは、この解説を始めた時刻から、同じセッションで次の解説を始めた時刻までのターン完了だけ（#926。共有のセッションで
     // 前後の PR の brief を拾わない）。次が始まっていれば、セッションが回っていてもそれはこの PR の解説ではない
-    const following = await explains.nextOn(rec.session, rec.at)
+    // 窓の上の線は、次を始めたときに閉じた `until`（#926）。それより前の記録は同じセッションで次に始めた記録から引く
+    const following = rec.until !== undefined ? { at: '', after: rec.until } : await explains.nextOn(rec.session, rec.at)
     const running = explainStarting.get(repo.toLowerCase()) === number || (!following && explainBusy(rec.session))
     if (!running && !rec.path) {
       const texts = (await rowsNow(7))
@@ -1768,19 +1772,6 @@ export function createApp(
     const exists = !!rec.path && !!root && (await briefHtmlOk(rec.path, root))
     return explainView(rec, { running, exists, head })
   }
-  /**
-   * POST /api/prs/<owner>/<repo>/<番号>/explain（#881）。**人が押したときだけ** `/brief-pr <PR の URL>` を新しい Claude のセッションとして
-   * 起こす（SAI のセッションとして一覧に並び、途中経過・許可・失敗はそのセッションの画面と要対応に出る）。URL は `gh` で読んだ PR のもの
-   * で、リクエストからは受けない。起こし方は返信と同じ `newSessionCommand()` で、**許可モードは `bypassPermissions`**
-   * （人が決めた。許可を聞かずに最後まで回す。スキルは読むだけと決めているが、PR の本文・コメントは他人が書けるので、
-   * 指示の差し込みに乗せられると聞かれずに通る。そのぶんは承知のうえ）
-   */
-  /**
-   * リポジトリの解説のセッション（#926）に `/brief-pr <URL>` を返信と同じ `launch()` で送る。使い回せれば空、だめなら理由
-   * （呼ぶ側は新しいセッションを作って表を差し替える）。使い回さないのは: 人が手でアーカイブした・記録の窓に無い・別のマシン・
-   * 端末で開いている（人が使っている）・読み直す量が `EXPLAIN_SESSION_MAX_TOKENS` を超えた・`launch()` が断った（`replyBlockedReason()` など）。
-   * 許可モードはメタに書いてあるもの（作ったときの `bypassPermissions`）がそのまま続く。権限のフラグは足さない
-   */
   /** そのセッションの最後のターン完了の行の `ts`（無ければ空） */
   const lastTurnTs = (rows: readonly FeedRow[], id: string): string => {
     let last = ''
@@ -1791,13 +1782,19 @@ export function createApp(
     }
     return last
   }
+  /**
+   * リポジトリの解説のセッション（#926）に `/brief-pr <URL>` を返信と同じ `launch()` で送る。使い回せれば空、だめなら理由
+   * （呼ぶ側は新しいセッションを作って表を差し替える）。使い回さないのは: 人が手でアーカイブした・記録の窓に無い・別のマシン・
+   * 端末で開いている（人が使っている）・読み直す量が `EXPLAIN_SESSION_MAX_TOKENS` を超えた・`launch()` が断った（`replyBlockedReason()` など）。
+   * 許可モードはメタに書いてあるもの（作ったときの `bypassPermissions`）がそのまま続く。権限のフラグは足さない
+   */
   const reuseExplain = async (req: IncomingMessage, id: string, url: string): Promise<string> => {
-    if ((await metaStore.get(id))?.archived_at) return '人がアーカイブした'
+    if ((await metaStore.get(id))?.archived_at) return EXPLAIN_ARCHIVED
     const { sessions } = await store.sessions(QUEUE_DAYS)
     const session = sessions.find((s) => s.id === id)
     if (!session) return '記録の窓に無い'
     if (isRemoteHost(session.host, selfHost())) return '別のマシンのセッション'
-    if (await terminalOf(session)) return '端末で開いている'
+    if (await terminalOf(session)) return EXPLAIN_IN_TERMINAL
     const tokens = (await progress.read(session)).context_tokens
     if (tokens > EXPLAIN_SESSION_MAX_TOKENS) return `読み直す量が ${tokens} トークンで上限を超えた`
     const out = await launch(id, explainPrompt(url), [], { days: QUEUE_DAYS, replaceTyped: false, forceProcess: true, url: selfUrl(req), queue: false })
@@ -1841,9 +1838,15 @@ export function createApp(
       const at = new Date().toISOString()
       // 使い回すセッションの、いまの最後のターン完了。このターンの結果はこれより後から拾い、前の解説の結果はここまでで切る
       const after = shared ? lastTurnTs(await rowsNow(QUEUE_DAYS), shared.session) : ''
+      // 同じセッションのまだ結果の決まっていない前の解説の窓を、ここで閉じる（あとで記録が上書きされても、次の PR の brief を拾わない）
+      if (shared) await explains.close(shared.session, after).catch(() => {})
       const why = shared ? await reuseExplain(req, shared.session, view.pr.url) : ''
       let id = shared && !why ? shared.session : ''
       const reused = !!id
+      // 使い回せずに差し替える前のセッションは、アーカイブして一覧に溜めない（人がアーカイブした・端末で開いて使っているものは触らない）
+      if (shared && why && why !== EXPLAIN_ARCHIVED && why !== EXPLAIN_IN_TERMINAL && !explainBusy(shared.session)) {
+        await metaStore.update(shared.session, (meta) => meta.archived_at ? meta : { ...meta, archived_at: new Date().toISOString() }).catch(() => {})
+      }
       if (!id) {
         if (why) await appendFile(join(store.directory, 'reply.log'), `--- ${at} ${shared?.session} の解説のセッションを使い回さない（${why}）。新しいセッションを作る\n`).catch(() => {})
         const place = await explainPlace(from)

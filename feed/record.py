@@ -1011,8 +1011,8 @@ def tool_summary(tool_name: str, tool_input) -> str:
         return ""
 
 
-# 質問の待ちの行に載せる、質問の形（#334）。フックの payload にはあるのに、前は文だけを text に残して捨てていた。
-# 行が膨らみすぎないように、問の数・選択肢の数・文の長さに上限を置く（実データの AskUserQuestion は問 1〜4、選択肢 2〜4）
+# 回答待ちの行には、質問文・見出し・複数選択の可否と、各選択肢のラベル・説明を保存する。
+# 記録行が大きくなりすぎないように、質問数・質問ごとの選択肢数・各項目の文字数に上限を設ける。
 MAX_QUESTIONS = 8
 MAX_QUESTION_OPTIONS = 10
 MAX_QUESTION_TEXT = 500

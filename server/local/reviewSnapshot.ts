@@ -48,13 +48,16 @@ export interface ReviewSnapshotView {
 }
 
 const str = (v: unknown, max = 2000): string | null => (typeof v === 'string' && v.length > 0 ? v.slice(0, max) : null)
-const iso = (v: unknown): string | null => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? v : null)
+/** ISO 8601 の日時だけ（`Date.parse` は括弧の中や文を読み飛ばすので、形と長さで見る） */
+const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/
+const iso = (v: unknown): string | null => (typeof v === 'string' && v.length <= 40 && ISO_RE.test(v) && Number.isFinite(Date.parse(v)) ? v : null)
 
 /** 写しの 1 件を返す形にする。`repo` が無いものは捨てる */
 export function reviewItemOf(raw: unknown): ReviewItem | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const r = raw as Record<string, unknown>
-  const repo = typeof r.repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(r.repo) ? r.repo : null
+  // 各部分が `.` だけのもの（`../..` など）は通さない
+  const repo = typeof r.repo === 'string' && r.repo.length <= 200 && /^(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/.test(r.repo) ? r.repo : null
   if (!repo) return null
   const url = typeof r.url === 'string' && /^https:\/\/github\.com\//.test(r.url) ? r.url.slice(0, 500) : null
   return {
@@ -86,6 +89,7 @@ export function reviewSnapshotOf(parsed: unknown, readAt: string): ReviewSnapsho
  * `refresh` はそれを捨てて読み直すだけで、GitHub には聞かない
  */
 export class ReviewSnapshot {
+  /** 空なら写しを持たない（読まずに理由だけ返す）。本物の置き場を渡すのは `main.ts` だけ */
   readonly path: string
   private cached: { key: string; view: Omit<ReviewSnapshotView, 'read_at'> } | null = null
 
@@ -95,6 +99,7 @@ export class ReviewSnapshot {
 
   async read(opts: { refresh?: boolean } = {}): Promise<ReviewSnapshotView> {
     const readAt = new Date().toISOString()
+    if (!this.path) return { observed_at: null, read_at: readAt, source: 'gh-review-watch', items: [], note: 'このサーバは見張りの写しを読むように組まれていません' }
     let key: string
     try {
       const st = await stat(this.path)
@@ -107,10 +112,13 @@ export class ReviewSnapshot {
     if (!opts.refresh && this.cached?.key === key) return { ...this.cached.view, read_at: readAt }
     let parsed: unknown
     try {
-      parsed = JSON.parse(await readFile(this.path, 'utf-8'))
+      const raw = await readFile(this.path)
+      // stat と読むまでの間に差し替わって大きくなっていても、上限を超えては読まない
+      if (raw.length > REVIEW_SNAPSHOT_MAX_BYTES) throw new Error('too large')
+      parsed = JSON.parse(raw.toString('utf-8'))
     } catch {
-      // 書きかけ・壊れている。覚えている前の写しがあればそれを返す（見張りは tmp → rename で書くので普段は起きない）
-      if (this.cached) return { ...this.cached.view, read_at: readAt }
+      // 書きかけ・壊れている。覚えている前の写しがあればそれを返し、そうと書く（見張りは tmp → rename で書くので、続くなら壊れている）
+      if (this.cached) return { ...this.cached.view, read_at: readAt, note: '見張りの写しが読めないので、前に読んだ写しを返しています' }
       return { observed_at: null, read_at: readAt, source: 'gh-review-watch', items: [], note: '見張りの写しが読めません' }
     }
     const view = reviewSnapshotOf(parsed, readAt)

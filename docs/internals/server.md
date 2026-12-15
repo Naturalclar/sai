@@ -84,7 +84,8 @@ C-c / SIGTERM では必ず終わる（#296。`main.ts` の `shutdown()`）。
 - 写しの形: `{ v: 1, observed_at, items: [{ repo, number, url, title, author, kind, kinds, category, updated_at, brief_html }] }`。見張りが取得に成功したときに tmp → rename で書く（失敗したときは前の写しのまま、`observed_at` が古くなる）。
 - `reviewItemOf()` が知っている項目だけを形にする（知らない項目は返さない）。`repo` は `owner/repo` の形でなければ捨て、`url` は `https://github.com/` で始まるものだけ、`brief_html` は絶対パスの `.html` だけ（パスを返すだけで、SAI はその HTML を配らない）、`kinds` は小文字と `_` の名前だけ、`category` は `work` / `oss` だけ。題名は `REVIEW_TITLE_MAX` 字、件数は `REVIEW_ITEMS_MAX`、ファイルは `REVIEW_SNAPSHOT_MAX_BYTES` まで。版（`v`）が `REVIEW_SNAPSHOT_VERSION` でなければ空と理由。
 - ファイルの (mtime, size) が同じなら前に読んだものを使い回す。`refresh` はそれを捨てて読み直すだけ。読めない（書きかけ）ときは覚えている前の写しを返す。
-- 置き場は `TerminalDeps.reviewSnapshot`（テストは一時フォルダ）。既定は `createApp` の中で本物のホームを指す（読むのは呼ばれたときだけ）。
+- 置き場は `TerminalDeps.reviewSnapshot`。**本物のホームを指すものを組むのは `main.ts` だけ**で、`createApp` の既定（`new ReviewSnapshot('')`）は読まずに理由だけ返す（テストは一時フォルダ）。
+- 日時（`observed_at` / `updated_at`）は ISO 8601 の形と 40 字までで見る（`Date.parse` は括弧の中や文を読み飛ばすので、それだけでは長い文が通る）。`repo` は `.` だけの部分を通さない。読んだ中身も `REVIEW_SNAPSHOT_MAX_BYTES` を超えたら捨てる（stat と読むまでの間の差し替え）。壊れた写しのときに前の写しを返すときは `note` にそう書く。
 
 ### 共通
 

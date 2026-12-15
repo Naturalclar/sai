@@ -221,7 +221,7 @@ import { SkillStore } from './local/skills.ts'
 import type { Skill } from '../shared/skills.ts'
 import { claudeProjectsDir, codexSessionsDir, tailLines, UsageStore } from './local/usage.ts'
 import { grokSessionsDir } from './local/usageSnapshot.ts'
-import { ReviewSnapshot, reviewSnapshotPath } from './local/reviewSnapshot.ts'
+import { ReviewSnapshot } from './local/reviewSnapshot.ts'
 import { lastTurnClosed, QUEUE_ROLLOUT_TAIL_BYTES, queuedTextArrived, turnInProgress } from '../shared/codexQueue.ts'
 import { ProgressReader, sessionOf } from './local/progress.ts'
 import { agentListFromEnv, backgroundLive, type AgentList, type ClaudeAgent } from './local/claudeAgents.ts'
@@ -602,7 +602,7 @@ export interface TerminalDeps {
   guardRules?: (cwd: string, top?: string) => Promise<string[] | null>
   /** Codex の画像生成で作った画像の置き場（#575）。テストでは一時ディレクトリを指す */
   codexImages?: CodexImages
-  /** レビュー待ちの PR の写し（#931。見張りが書いたファイルを読むだけ）。テストでは一時ディレクトリを指す */
+  /** レビュー待ちの PR の写し（#931。見張りが書いたファイルを読むだけ）。本物の置き場を渡すのは `main.ts` だけで、無ければ読まない */
   reviewSnapshot?: ReviewSnapshot
   /** 画像の軽い版を作る口（#589）。テストでは偽の縮める口を渡した Thumbnails か noThumbs */
   thumbs?: ThumbMaker
@@ -3716,7 +3716,7 @@ export function createApp(
   /** tailnet から送った回数（呼んだ人ごと） */
   // 立て直しても 10 分 5 回の枠を数え直さない（#440）
   const mcpLimiter = new McpSendLimiter(Date.now, join(store.directory, MCP_SENDS_FILE))
-  const { mcpBusy, mcpHttp } = createMcpRoutes({ ...ctx, mcpLimiter, reviewSnapshot: terminal.reviewSnapshot ?? new ReviewSnapshot(reviewSnapshotPath()) })
+  const { mcpBusy, mcpHttp } = createMcpRoutes({ ...ctx, mcpLimiter, reviewSnapshot: terminal.reviewSnapshot ?? new ReviewSnapshot('') })
 
   /**
    * POST /api/approvals。返信中の CLI から（server/approvals/approve-mcp.ts 経由で）許可・質問を預かる。

@@ -81,6 +81,7 @@ HTTP 成功時は result.content 内の text を読みます。接続失敗、HT
 | `sai_progress` | `read` | 処理中のターンがいま何をしているか（#302） |
 | `sai_usage` | `read` | このマシンの Claude / Codex / Grok の使用率（枠の使った割合・戻る時刻・枠の長さ）とセッションの数を JSON で返す（#927）。値は観測時刻つきで、古い値も戻る時刻を過ぎた値もそのまま返し（鮮度は呼ぶ側が決める）、無いものは `null` か空。`sessions` は `active`（15 分以内に更新）・`today`（Asia/Tokyo の今日に更新）・`total`。Grok の枠は取れないので `windows: null` と `note`。`refresh: true` は SAI の Codex の app-server が繋がっているときだけ聞き直す（起こさない）。認証情報・会話の中身・題名は返さない |
 | `sai_archive` | `archive` | 指定した完全なセッション ID を1件アーカイブする。画面の「アーカイブ済みを見る」から戻せる。新しい記録が届いたときも一覧に戻る。同じ秒の返信も日ごとの記録件数で見分ける。過去の日付の記録が遅れて同期された場合も、一覧とフィードは同じ範囲の件数で復帰を判定する。 |
+| `sai_reviews` | `read` | いまレビュー待ちの PR の一覧を JSON で返す（#931）。手元の見張り（gh-review-watch）が毎回の取得で書く写し `~/.cache/gh-review-watch/open.json` を読むだけで、SAI は GitHub に聞かない（見張りの既読・新着の判定にも触らない）。各項目は `repo`・`number`・`url`・`title`・`author`・`kind`（見張りの分類の表示）・`kinds`（機械向けの名前）・`category`（`work` / `oss`）・`updated_at`・`brief_html`（brief-pr の解説の HTML のパス）。取れないものは `null`。`observed_at` は見張りが写しを書いた時刻（鮮度は見張りの間隔まで）。写しが無ければ `items` は空で `note` に理由。`refresh: true` はファイルを読み直すだけ |
 | `sai_suggest` | `draft` | 宛先のセッションの入力欄に「案」を置く（#565。送らない・ターンを起こさない。人が画面で入れて送るか捨てる） |
 | `sai_send` | `send` | 別のセッションに頼む・聞く（相手が処理中なら終わってから回る） |
 | `sai_wait` | `send` | `sai_send` の返答を待つ（最大 120 秒。まだならもう一度呼ぶ） |

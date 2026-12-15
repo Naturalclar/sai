@@ -16,6 +16,7 @@
 //   GET /api/sessions?days=7&repo=&agent=&date=
 //   GET /api/sessions/<id>?days=30
 //   GET /api/feed?days=3&repo=
+import { ReviewSnapshot, reviewSnapshotPath } from './local/reviewSnapshot.ts'
 import { appendFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { ATTACHMENT_TTL_DAYS } from './reply/attachmentSweep.ts'
@@ -185,6 +186,8 @@ export function main(argv: string[]): void {
     attachmentSweep: { ttlMs: attachmentTtlDays() * 86_400_000, logPath: join(feedDir, 'attachments.log') },
     // dots で直接話した会話の取り込み（#878）。**本物の `$TMPDIR/sai-dots` を見るのはここで組んだものだけ**
     dotsDrop: { dir: join(tmpdir(), DOTS_DROP_DIR) },
+    // レビュー待ちの PR の写し（#931）。**本物の ~/.cache/gh-review-watch/open.json を読むのはここで組んだものだけ**（読むだけ）
+    reviewSnapshot: new ReviewSnapshot(reviewSnapshotPath()),
     // Codex の共有の app-server を読むだけで見る（#848）。**本物のソケットに繋ぐのはここで組んだものだけ**。繋ぐのは settings.json の `codex_daemon` が入のときだけ
     codexDaemon: new CodexDaemonClient({
       socketPath: daemonSocketPath(),

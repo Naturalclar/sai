@@ -44,6 +44,7 @@ import type { Identity } from '../auth.ts'
 import { selfHost } from '../host.ts'
 import { archiveEvidence } from '../meta/meta.ts'
 import { readSessionCounts, usageSnapshot } from '../local/usageSnapshot.ts'
+import type { ReviewSnapshot } from '../local/reviewSnapshot.ts'
 import { recentDates } from '../rows/aggregate.ts'
 import { mcpAccess, normalizeOrigin, unattendedListed } from './access.ts'
 import type { McpAccess } from './access.ts'
@@ -54,7 +55,8 @@ import type { McpSendLimiter } from './sendLimit.ts'
 import { splitArgs } from '../reply/runner.ts'
 
 /** 回数の枠は持ち主の `createApp()` が作ったものを足して渡す */
-export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }) {
+export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter; reviewSnapshot: ReviewSnapshot }) {
+  const { reviewSnapshot } = ctx
   const { store, typed, run, queue, agents, progress, codexApp, opencodeApp, settingsStore, suggestionStore, usageStore, seenContext, mcpLimiter, loopNow } = ctx
   const { launch, sessionsWithMeta, rowsNow, settleWaiting, approvalsNow, holdingsOf, startAskRefusal, agentResult, agentInbox, messageCompactOf, readJson, selfUrl } = ctx
 
@@ -261,6 +263,17 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter }
         const counts = await readSessionCounts({ claude: usageStore.claudeDir, codex: usageStore.codexDir, grok: usageStore.grokDir }, now)
         return textResult(JSON.stringify(usageSnapshot(usage, counts, now, selfHost())))
       },
+    },
+    {
+      name: 'sai_reviews',
+      scope: 'read',
+      description:
+        'いまレビュー待ちの PR の一覧（#931）を JSON の文字列で返す。手元の見張り（gh-review-watch）が毎回の取得で書く写しを読むだけで、SAI は GitHub に聞かない（見張りの既読・新着の判定にも触らない）。各項目は repo・number・url・title・author・kind（見張りの分類の表示）・kinds（機械向けの名前）・category（work / oss）・updated_at・brief_html（brief-pr の解説の HTML のパス）。取れないものは null。observed_at は見張りが写しを書いた時刻（鮮度は呼ぶ側が決める）。写しが無ければ items は空で note に理由',
+      inputSchema: {
+        type: 'object',
+        properties: { refresh: { type: 'boolean', description: 'true なら覚えている写しを捨ててファイルを読み直す（GitHub には聞かない。新しくなるのは見張りが次に書いたとき）' } },
+      },
+      run: async (args) => textResult(JSON.stringify(await reviewSnapshot.read({ refresh: args.refresh === true }))),
     },
     {
       name: 'sai_suggest',

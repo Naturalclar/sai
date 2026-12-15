@@ -25,6 +25,7 @@ import { row } from '../rows/aggregate.test.ts'
 import { FeedStore } from '../rows/store.ts'
 import { MCP_CAP } from './access.ts'
 import { MCP_SEND_MAX } from './sendLimit.ts'
+import { ReviewSnapshot } from '../local/reviewSnapshot.ts'
 import { AgentMessages } from '../reply/agentMessages.ts'
 
 let dir: string
@@ -120,7 +121,8 @@ before(async () => {
     new BuildFreshness(join(dir, 'dist'), [], 0),
     undefined,
     new Authenticator(async (addr) => whois[addr] ?? null),
-    { tmux: { run: async () => { throw new Error('unused') } }, ps: async () => '', codexApp },
+    // レビュー待ちの写し（#931）も、この Mac の ~/.cache は読まない
+    { tmux: { run: async () => { throw new Error('unused') } }, ps: async () => '', codexApp, reviewSnapshot: new ReviewSnapshot(join(dir, 'review-watch', 'open.json')) },
     undefined,
     git,
     undefined,
@@ -162,7 +164,7 @@ const toolNames = async (headers: Record<string, string> = {}) => {
   assert.equal(res.status, 200)
   return ((await res.json()) as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name).sort()
 }
-const READ_TOOLS = ['sai_progress', 'sai_session', 'sai_sessions', 'sai_usage']
+const READ_TOOLS = ['sai_progress', 'sai_reviews', 'sai_session', 'sai_sessions', 'sai_usage']
 /** ループバック（と tailnet のユーザー）に見えるもの。読むツールと、入力欄に案を置く sai_suggest（#565。送らない） */
 const LOOPBACK_TOOLS = [...READ_TOOLS, 'sai_suggest'].sort()
 
@@ -359,6 +361,21 @@ test('/mcp: sai_usage は使用率とセッションの数を JSON で返す。r
     usage.refreshed = []
     await rm(home, { recursive: true, force: true })
   }
+})
+
+test('/mcp: sai_reviews は見張りの写しを読んで JSON で返す。無ければ空と理由。refresh で読み直す（#931）', async () => {
+  const path = join(dir, 'review-watch', 'open.json')
+  const empty = JSON.parse((await call('sai_reviews', {})).text) as { items: unknown[]; note?: string; observed_at: string | null }
+  assert.deepEqual(empty.items, [])
+  assert.ok(empty.note)
+  assert.equal(empty.observed_at, null)
+  await mkdir(join(dir, 'review-watch'), { recursive: true })
+  await writeFile(path, JSON.stringify({ v: 1, observed_at: '2026-12-15T08:26:00Z', items: [{ repo: 'owner-a/repo-a', number: 3, url: 'https://github.com/owner-a/repo-a/pull/3', title: '題名', kind: 'アサイン', kinds: ['assign'], category: 'work' }] }))
+  const r = await call('sai_reviews', { refresh: true }, USER)
+  assert.equal(r.isError, undefined, r.text)
+  const got = JSON.parse(r.text) as { items: { repo: string; author: string | null; category: string }[]; observed_at: string }
+  assert.equal(got.observed_at, '2026-12-15T08:26:00Z')
+  assert.deepEqual([got.items[0]!.repo, got.items[0]!.author, got.items[0]!.category], ['owner-a/repo-a', null, 'work'])
 })
 
 test('/manager（#323 / #565）: .mcp.json の sai-read はループバックの /mcp を既定のポートで指し、スキルが名指しするのはループバックで見えるツール、許可に書くのは読むツールだけ', async () => {

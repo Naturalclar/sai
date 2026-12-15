@@ -78,6 +78,15 @@ C-c / SIGTERM では必ず終わる（#296。`main.ts` の `shutdown()`）。
   - Grok: `~/.grok/sessions/<cwd>/<UUID>/`。時刻は `GROK_SESSION_FILES`（`events.jsonl` など）の一番新しいもの（フォルダの mtime は追記で動かない）。置き場は `UsageStore.grokDir`（既定は空 = 読まない。本番の組み立てだけが `withGrokDir(grokSessionsDir())`）
 - Grok の枠は返さない（`windows: null` と `GROK_NOTE`）。ローカルに枠の記録が無く（`~/.grok/logs/unified.jsonl` に billing の行が無い）、`grok usage <SESSION_ID>` はセッションごとのトークンと費用で口座の枠ではない。API は叩かず、`~/.grok/auth.json` は読まない。
 
+## レビュー待ちの PR の写し（local/reviewSnapshot.ts。#931）
+
+- tailnet の `sai_reviews` は `ReviewSnapshot.read()` を返す。読むのは手元の見張り（gh-review-watch。launchd で毎時）が書く `~/.cache/gh-review-watch/open.json`（`reviewSnapshotPath()`。ホームから固定）だけで、**SAI は `gh` を叩かない**。見張りの既読の印（同じフォルダの `state.json`）は読まない・書かない。
+- 写しの形: `{ v: 1, observed_at, items: [{ repo, number, url, title, author, kind, kinds, category, updated_at, brief_html }] }`。見張りが取得に成功したときに tmp → rename で書く（失敗したときは前の写しのまま、`observed_at` が古くなる）。
+- `reviewItemOf()` が知っている項目だけを形にする（知らない項目は返さない）。`repo` は `owner/repo` の形でなければ捨て、`url` は `https://github.com/` で始まるものだけ、`brief_html` は絶対パスの `.html` だけ（パスを返すだけで、SAI はその HTML を配らない）、`kinds` は小文字と `_` の名前だけ、`category` は `work` / `oss` だけ。題名は `REVIEW_TITLE_MAX` 字、件数は `REVIEW_ITEMS_MAX`、ファイルは `REVIEW_SNAPSHOT_MAX_BYTES` まで。版（`v`）が `REVIEW_SNAPSHOT_VERSION` でなければ空と理由。
+- ファイルの (mtime, size) が同じなら前に読んだものを使い回す。`refresh` はそれを捨てて読み直すだけ。読めない（書きかけ）ときは覚えている前の写しを返す。
+- 置き場は `TerminalDeps.reviewSnapshot`。**本物のホームを指すものを組むのは `main.ts` だけ**で、`createApp` の既定（`new ReviewSnapshot('')`）は読まずに理由だけ返す（テストは一時フォルダ）。
+- 日時（`observed_at` / `updated_at`）は ISO 8601 の形と 40 字までで見る（`Date.parse` は括弧の中や文を読み飛ばすので、それだけでは長い文が通る）。`repo` は `.` だけの部分を通さない。読んだ中身も `REVIEW_SNAPSHOT_MAX_BYTES` を超えたら捨てる（stat と読むまでの間の差し替え）。壊れた写しのときに前の写しを返すときは `note` にそう書く。
+
 ### 共通
 
 - パスはホームと `CODEX_HOME` から固定で組み立て、リクエストからは受けない。

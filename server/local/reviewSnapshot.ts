@@ -3,7 +3,8 @@
 // 見張りの既読の印（同じフォルダの `state.json`）には触らない。読む先はホームから固定で組み立て、リクエストからは受け取らない。
 //
 // 写しの形（見張りが毎回の取得に成功したときに書く。tmp → rename）:
-//   { "v": 1, "observed_at": "<ISO>", "items": [ { "repo", "number", "url", "title", "author", "kind", "kinds", "category", "updated_at", "brief_html" } ] }
+//   { "v": 1, "observed_at": "<ISO>", "items": [ { "repo", "number", "url", "title", "author", "kind", "kinds", "category", "updated_at", "brief_html", "state"? } ] }
+// `state`（#937。`open` / `merged` / `closed`）は任意で、あって `open` でない項目は落とす
 // 知らない項目は捨て、形の違う値は null にする（作らない）。
 import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -35,6 +36,8 @@ export function reviewItemOf(raw: unknown): ReviewItem | null {
   // 各部分が `.` だけのもの（`../..` など）は通さない
   const repo = typeof r.repo === 'string' && r.repo.length <= 200 && /^(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/.test(r.repo) ? r.repo : null
   if (!repo) return null
+  // PR の状態（#937。見張りが書いていれば）。open でないもの（マージ済み・クローズ済み）は並べない。書いていなければ今までどおり出す
+  if (r.state !== undefined && (typeof r.state !== 'string' || r.state.toLowerCase() !== 'open')) return null
   const url = typeof r.url === 'string' && /^https:\/\/github\.com\//.test(r.url) ? r.url.slice(0, 500) : null
   return {
     repo,

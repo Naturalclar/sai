@@ -153,6 +153,8 @@ export interface PrBrowser {
 export interface RefState {
   kind: 'issue' | 'pr'
   closed_at: string
+  /** 開いているか（#937。マージせずに閉じた PR は `closed_at` が空でも false） */
+  open: boolean
 }
 
 /** `refState()` の `--jq`。番号が PR なら `pull_request` がある */
@@ -165,8 +167,9 @@ export function parseRefState(out: string): RefState | null {
     if (!Array.isArray(v) || v.length !== 4) return null
     const [state, closedAt, isPr, mergedAt] = v as unknown[]
     if (typeof state !== 'string' || typeof closedAt !== 'string' || typeof isPr !== 'boolean' || typeof mergedAt !== 'string') return null
-    if (isPr) return { kind: 'pr', closed_at: mergedAt }
-    return { kind: 'issue', closed_at: state === 'closed' ? closedAt : '' }
+    const open = state === 'open'
+    if (isPr) return { kind: 'pr', closed_at: mergedAt, open }
+    return { kind: 'issue', closed_at: state === 'closed' ? closedAt : '', open }
   } catch {
     return null
   }
@@ -371,7 +374,7 @@ export class GhPrs implements PrBrowser {
     return parents
   }
 
-  /** 閉じた（マージされた）ものは変わらないので捨てない。開いている・引けなかったことは一覧と同じ間だけ覚える */
+  /** 閉じた（マージされた・マージせずに閉じた。#937）ものは変わらないので捨てない。開いている・引けなかったことは一覧と同じ間だけ覚える */
   private readonly refs = new Map<string, { at: number; state: Promise<RefState | null> }>()
 
   refState(repo: string, number: number): Promise<RefState | null> {
@@ -385,7 +388,7 @@ export class GhPrs implements PrBrowser {
     const entry = { at: Date.now(), state }
     this.refs.set(key, entry)
     void state.then((got) => {
-      if (got?.closed_at && this.refs.get(key) === entry) entry.at = Infinity
+      if (got && !got.open && this.refs.get(key) === entry) entry.at = Infinity
     })
     while (this.refs.size > PARENTS_KEEP) this.refs.delete(this.refs.keys().next().value as string)
     return state

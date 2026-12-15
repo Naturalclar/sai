@@ -223,6 +223,7 @@ import type { Skill } from '../shared/skills.ts'
 import { claudeProjectsDir, codexSessionsDir, tailLines, UsageStore } from './local/usage.ts'
 import { grokSessionsDir } from './local/usageSnapshot.ts'
 import { ReviewSnapshot } from './local/reviewSnapshot.ts'
+import { briefPrRef, PR_CLOSED_ARCHIVED_FILE, PrClosedArchived, PrStates } from './git/prStates.ts'
 import { lastTurnClosed, QUEUE_ROLLOUT_TAIL_BYTES, queuedTextArrived, turnInProgress } from '../shared/codexQueue.ts'
 import { ProgressReader, sessionOf } from './local/progress.ts'
 import { agentListFromEnv, backgroundLive, type AgentList, type ClaudeAgent } from './local/claudeAgents.ts'
@@ -1442,6 +1443,42 @@ export function createApp(
    */
   const rowsNow = async (days: number): Promise<FeedRow[]> => (await recovered.apply(await store.rows(days))).rows as FeedRow[]
 
+  /** PR の状態（#937）。`refState()` を裏で 1 本ずつ引いて覚える（ポーリングでは待たない） */
+  const prStates = new PrStates((repo, number) => (prs.available && prs.refState ? prs.refState(repo, number) : Promise.resolve(null)))
+  /** 閉じた PR のセッションを一度アーカイブした印（人が外したものに重ねない） */
+  const prClosedArchived = new PrClosedArchived(join(store.directory, PR_CLOSED_ARCHIVED_FILE))
+  /**
+   * 担当の PR の状態を一覧の行に載せ（#937。いまは最初の指示が `/brief-pr <PR の URL>` のセッションだけ）、閉じた PR の
+   * セッションはアーカイブする。引くのは**記録で知っているリポジトリの PR だけ**（`knownRepos()`。任意の名前を `gh` に渡さない）。
+   * アーカイブするのは、アーカイブされていない・この仕組みで一度もアーカイブしていない（人が外したものに重ねない）・回っていない・
+   * リポジトリごとの解説のセッション（#926）でないものだけ。
+   * 返すのは rev に混ぜる鍵（載せた状態と、引いた結果の版）
+   */
+  const applyPrStates = async (built: SessionSummary[]): Promise<string> => {
+    if (!prs.available || !prs.refState) return ''
+    const wanted = built.map((s) => ({ s, ref: briefPrRef(s.title_full) })).filter((x) => x.ref)
+    if (wanted.length === 0) return ''
+    const known = knownRepos(await fillRepo(projects, (await store.sessions(PRS_REPO_DAYS)).sessions))
+    const shared = await explainSessions.sessionIds()
+    const keys: string[] = []
+    for (const { s, ref } of wanted) {
+      const repo = pickKnownRepo(known, ref!.repo)
+      if (!repo) continue
+      const state = prStates.peek(repo, ref!.number)
+      if (!state) continue
+      s.pr_state = { repo, number: ref!.number, state }
+      keys.push(`${s.id}:${state}`)
+      if (state === 'open' || s.meta?.archived_at || shared.has(s.id)) continue
+      if (launching.has(s.id) || run.running(s.id) || mcpBusy(s.id) || (await prClosedArchived.has(s.id))) continue
+      const at = new Date().toISOString()
+      await prClosedArchived.add(s.id).catch(() => {})
+      await metaStore.update(s.id, (m) => (m.archived_at ? m : { ...m, archived_at: at })).catch(() => {})
+      s.meta = { ...s.meta, archived_at: s.meta?.archived_at ?? at }
+      s.archived = true
+      keys.push(`${s.id}:archived`)
+    }
+    return `${prStates.version}:${keys.join(',')}`
+  }
   const sessionsWithMeta = async (days: number): Promise<{ rev: string; sessions: SessionSummary[] }> => {
     const [{ rev, sessions: raw }, meta, icons, reads, rows, drafts, starts] = await Promise.all([store.sessions(days), metaStore.all(), iconStore.all(), readStore.get(), store.rows(days), suggestionStore.all(), startDrafts.all()])
     // project / remote の無い古い行のセッションは cwd から git で引いて埋める（cwd ごとに 1 回だけ。#182、#212）
@@ -1593,7 +1630,8 @@ export function createApp(
         unset.push(`${id}:${number}:${blocked ? 1 : 0}`)
       }
     }
-    return { rev: `${rev}-${meta.rev}-${icons.rev}-${reads.rev}-${[...live].map(([id, d]) => `${id}:${d.at}`).join(',')}-${built.filter((b) => b.start_draft).map((b) => `${b.id}:${b.start_draft!.at}`).join(',')}-${missing.join(',')}-${unset.join(',')}-${shown.key}-${evidence.rev}`, sessions: built }
+    const prKey = await applyPrStates(built)
+    return { rev: `${rev}-${meta.rev}-${icons.rev}-${reads.rev}-${[...live].map(([id, d]) => `${id}:${d.at}`).join(',')}-${built.filter((b) => b.start_draft).map((b) => `${b.id}:${b.start_draft!.at}`).join(',')}-${missing.join(',')}-${unset.join(',')}-${shown.key}-${evidence.rev}-${prKey}`, sessions: built }
   }
 
   /**

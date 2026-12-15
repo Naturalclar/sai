@@ -126,6 +126,12 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
   - フィードは見出しのブランチ＝その発言を書いたときのブランチで引く（いまのブランチで引くと前の発言に別の PR が付く）。
   - `TodoRow` は名前のリンク（`.who`）の外に並べる（`.who-row`）。
 
+### セッションに PR の状態を出す（#937）
+
+- 担当の PR が分かるセッション（いまは最初の指示が `/brief-pr <PR の URL>` のもの。`briefPrRef()` が題名から読む）に、`pr_state`（open / マージ済み / クローズ済み）を載せる。サイドバーの印は `SessionPrStateTag`（`web/src/prStateLabels.ts`）で、項目の上の行（時刻の左）に置く（題名は長い URL のことが多く、題名の行の後ろだと省略に隠れる）。ブランチの PR の印（#548）と同じ番号なら重ねない。
+- 引くのは `server/git/prStates.ts` の `PrStates`。形は既にある `refState()`（`gh api -X GET repos/<repo>/issues/<n>`。`RefState.open` を足した）だけで、**記録で知っているリポジトリ（`knownRepos()`）の PR だけ**を渡す。一覧（3 秒のポーリング）は待たず、前に引いた状態を返して、要るものだけを裏の列に積んで 1 本ずつ引く。閉じた状態は変わらないので覚えたまま、open と引けなかったことは `PR_STATE_RECHECK_MS`（10 分）ごとに引き直す。引いた結果が変わると `version` が進み、一覧の rev に混ざる。
+- **閉じた PR の `/brief-pr` セッションは自動でアーカイブする**（`applyPrStates()`）。外すのは: もうアーカイブされている・この仕組みで一度アーカイブした（`pr-closed-archived.json`。人が外したものに重ねない）・回っている・リポジトリごとの解説のセッション（#926 の表にあるもの）。
+
 ### PR の要約を作る（#790）
 
 - `POST /api/prs/<owner>/<repo>/<番号>/summary`（同一オリジンのみ。`app.ts` の `postPrBrief()` → `makePrBrief()`）。画面は `PrView` の見出しの下の `PrBriefBox`（文言は `web/src/prBriefLabels.ts`）。**押したときだけ**呼ぶ。GET（PR 1 本）は覚えたものを返すだけで作らない。

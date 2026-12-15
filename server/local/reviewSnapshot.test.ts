@@ -76,3 +76,13 @@ test('ReviewSnapshot: 写しを読むだけ。無ければ理由、同じファ�
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('reviewItemOf: 見張りが state を書いていれば open だけ残す。書いていなければ今までどおり（#937）', () => {
+  const base = { repo: 'owner-a/repo-a', number: 1 }
+  assert.ok(reviewItemOf(base))
+  assert.ok(reviewItemOf({ ...base, state: 'open' }))
+  assert.ok(reviewItemOf({ ...base, state: 'OPEN' }), 'gh の大文字も受ける')
+  assert.equal(reviewItemOf({ ...base, state: 'merged' }), null)
+  assert.equal(reviewItemOf({ ...base, state: 'closed' }), null)
+  assert.equal(reviewItemOf({ ...base, state: 1 }), null, '形の違う state は出さない')
+})

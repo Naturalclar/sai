@@ -9,7 +9,7 @@ import type { Socket } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { expandHome, main, parseOptions, shutdown } from './main.ts'
+import { expandHome, main, parseOptions, shutdown, startupUrl } from './main.ts'
 
 const ok = (argv: string[], env: NodeJS.ProcessEnv = {}) => {
   const r = parseOptions(argv, env)
@@ -31,6 +31,18 @@ test('parseOptions: 既定と環境変数', () => {
   assert.equal(ok(['--host', 'localhost']).host, 'localhost')
 })
 
+test('startupUrl: 許可した各ホストと指定ポートで開ける URL を返す', () => {
+  for (const [host, port, expected] of [
+    ['127.0.0.1', '8787', 'http://127.0.0.1:8787/'],
+    ['localhost', '65535', 'http://localhost:65535/'],
+    ['::1', '9000', 'http://[::1]:9000/'],
+  ] as const) {
+    const options = ok(['--host', host, '--port', port])
+    assert.equal(options.host, host)
+    assert.equal(new URL(startupUrl(options.host, options.port)).href, expected)
+  }
+})
+
 test('parseOptions: 先頭の -- は落とす（pnpm start -- --port 9000）', () => {
   assert.equal(ok(['--', '--port', '18790', '--feed-dir', '/tmp/x']).port, 18790)
   assert.equal(ok(['--']).port, 8787)
@@ -50,6 +62,8 @@ test('parseOptions: ポートの検査は引数でも環境変数でも同じ', 
 
 test('parseOptions: 外向きの host と知らない引数は1行で断る', () => {
   assert.match(bad(['--host', '0.0.0.0']), /refusing to bind to 0\.0\.0\.0/)
+  assert.match(bad(['--host', '::']), /refusing to bind/)
+  assert.match(bad(['--host', '[::1]']), /refusing to bind/)
   assert.match(bad(['--nope']), /Unknown option '--nope'[\s\S]*usage: pnpm start/)
   assert.match(bad(['extra']), /Unexpected argument 'extra'[\s\S]*usage: pnpm start/)
   assert.match(bad(['--', '--', '--port', '1']), /Unexpected argument[\s\S]*usage/, '-- は1つだけ落とす')

@@ -11,6 +11,8 @@ export const QUEUE_FILE = 'reply-queue.json'
 
 /** 1 セッションに預かれる数。押し間違いで積み上がらないように（超えたら 409） */
 export const QUEUE_MAX = 10
+/** 預かりを画面のポーリングに頼らずに回しに行く間隔（#949。待ち・ループの 5 秒と同じ）。タイマーを立てるのは `main.ts` だけ */
+export const QUEUE_TICK_MS = 5_000
 
 /** 預かった 1 件。画面に出す `QueuedReply` に、起動に要るものを足したもの（この 2 つは画面に出さない） */
 export interface StoredReply extends QueuedReply {

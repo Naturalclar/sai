@@ -175,7 +175,7 @@ SAI が起こした Claude のターンは、使ったトークンと費用も�
 - `app.ts` の返信は `run.running(id)`（`-p` の子プロセス）と `codexApp.running(id)` だけを処理中とし、端末に打ち込んだ返信が処理中（`TerminalReplies`）でもペインが開いていれば通す（TUI が次のターンに回す）。
 - 別プロセスの経路が処理中なら、`ReplyRequest.queue` が付いていれば `server/reply/replyQueue.ts` の `ReplyQueueStore` に預けて `202`（`via: 'queued'`）、付いていなければ `409`。
 - 起動は `launch()` → `startTurn()` に切り出してあり（応答を書かずに `Launched` を返す）、POST と `drain()`（預かりの先頭を 1 件起動する）が同じ経路を通る。
-- `drain()` を呼ぶのは `-p` の exit（`run.start` の `onExit`）、SAI 管理の Codex のターンの終わり（`CodexApp.onTurnEnd`）、`/api/sessions` / 詳細 / フィードの応答を組むとき（再起動で引き取った子は exit を受け取れないので、ここで拾う）。
+- `drain()` を呼ぶのは `-p` の exit（`run.start` の `onExit`）、SAI 管理の Codex のターンの終わり（`CodexApp.onTurnEnd`）、`/api/sessions` / 詳細 / フィードの応答を組むとき（再起動で引き取った子は exit を受け取れないので、ここで拾う）、預かりがあるときに回しに行くタイマー（#949。`tickQueue()`。間隔は `TerminalDeps.queueTickMs` で、立てるのは `main.ts` が渡す `QUEUE_TICK_MS` = 5 秒のときだけ。既定 0 はタイマーなし＝テスト。`unref()`、`dispose()` で消す）。画面を開いていない（tailnet の `/mcp` から頼んだだけ）ときも、引き取った子が終わればタイマーが回す。
 - 前の返信が `failed` なら回さずに止め（`paused` に理由）、画面の「続けて送る」（`POST .../queue/resume`）でその失敗を覚えて再開する。預かった返信を起動できなかったとき（409 / 500）も外さずに止める。
 - 預かりが残っていれば処理中でなくても後ろに並べる（追い越さない。画面の判定は `web/src/replyQueue.ts` の `shouldQueue()`）。
 - POST と drain が同じセッションを同時に起動しないよう、`launching` で spawn までの隙を塞ぐ。

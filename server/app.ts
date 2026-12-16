@@ -628,6 +628,11 @@ export interface TerminalDeps {
   loopNow?: () => number
   /** ループを見に行く間隔（既定 `LOOP_TICK_MS`）。テストは 0 にしてタイマーを立てず、ポーリングのついでだけで回す */
   loopTickMs?: number
+  /**
+   * 預かった返信を、画面のポーリングを待たずに回しに行く間隔（#949）。**既定は 0（タイマーを立てない）で、立てるのは `main.ts` だけ**
+   * （テストの預かりがタイマーで勝手に回らないように）
+   */
+  queueTickMs?: number
 }
 
 export function createApp(
@@ -3454,6 +3459,25 @@ export function createApp(
     }
   }
 
+  /**
+   * 預かりを画面のポーリングに頼らずに回す（#949）。`drain()` を呼ぶのは -p の exit・SAI の app-server のターンの終わり・画面のポーリングだけで、
+   * **立て直しで引き取った子の exit は受け取れない**（`/sync-main` を回したターンなど）。画面を開いていない（tailnet の `/mcp` から頼んだだけ）と、
+   * 相手が空いても預かりが回らないまま残った。預かりがあるときだけ、画面のポーリングのついでと同じ `drain()` を回す
+   * （止める条件・前の失敗・`claude --bg` を待つのは `drain()` のまま）
+   */
+  let queueTicking = false
+  const tickQueue = async (): Promise<void> => {
+    if (queueTicking) return
+    queueTicking = true
+    try {
+      for (const id of queue.ids()) await drain(id).catch(() => {})
+    } finally {
+      queueTicking = false
+    }
+  }
+  const queueTimer = (terminal.queueTickMs ?? 0) > 0 ? setInterval(() => void tickQueue(), terminal.queueTickMs) : undefined
+  queueTimer?.unref()
+
   /** 預かりのあるセッションを全部見る。画面のポーリングのついでに呼ぶ */
   const drainAll = async (): Promise<void> => {
     for (const id of queue.ids()) await drain(id)
@@ -4471,6 +4495,7 @@ export function createApp(
     opencodeApp.stop()
     stopLoopTimer()
     stopWaitTimer()
+    if (queueTimer) clearInterval(queueTimer)
     sweeper?.stop()
     codexDaemon?.stop()
     dotsDrop?.stop()

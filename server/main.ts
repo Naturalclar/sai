@@ -16,6 +16,7 @@
 //   GET /api/sessions?days=7&repo=&agent=&date=
 //   GET /api/sessions/<id>?days=30
 //   GET /api/feed?days=3&repo=
+import { QUEUE_TICK_MS } from './reply/replyQueue.ts'
 import { ReviewSnapshot, reviewSnapshotPath } from './local/reviewSnapshot.ts'
 import { appendFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -169,6 +170,8 @@ export function main(argv: string[]): void {
     tmux: new RealTmux(),
     ps: realPs,
     jev: jevFromEnv(),
+    // 預かった返信を、画面を開いていなくても回しに行く（#949）。タイマーを立てるのはここだけ
+    queueTickMs: QUEUE_TICK_MS,
     // フックの配線のずれ（#567）。~/.claude/settings.json を読むだけ（書き換えない）
     claudeHooks: new ClaudeHooks(),
     claudeAuth,

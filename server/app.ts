@@ -3463,14 +3463,20 @@ export function createApp(
    * 預かりを画面のポーリングに頼らずに回す（#949）。`drain()` を呼ぶのは -p の exit・SAI の app-server のターンの終わり・画面のポーリングだけで、
    * **立て直しで引き取った子の exit は受け取れない**（`/sync-main` を回したターンなど）。画面を開いていない（tailnet の `/mcp` から頼んだだけ）と、
    * 相手が空いても預かりが回らないまま残った。預かりがあるときだけ、画面のポーリングのついでと同じ `drain()` を回す
-   * （止める条件・前の失敗・`claude --bg` を待つのは `drain()` のまま）
+   * （止める条件・前の失敗・`claude --bg` を待つのは `drain()` のまま）。OpenCode の「処理中」の片付け（`settle()`）はポーリングのままなので、
+   * OpenCode の預かりはここでは回り始めない
    */
   let queueTicking = false
   const tickQueue = async (): Promise<void> => {
     if (queueTicking) return
     queueTicking = true
     try {
-      for (const id of queue.ids()) await drain(id).catch(() => {})
+      const ids = queue.ids()
+      if (ids.length === 0) return
+      for (const id of ids) await drain(id).catch(() => {})
+      // 回した預かりが「起こす」（#594 の 3）だったかは、`drain()` の直後に見ないと次の起動で `origin` が上書きされて分からなくなる
+      // （ほかの呼び出し元と同じ順番。見ないと、渡した返答を「渡していない」扱いにして次のターンでもう一度読ませる。#950 のレビュー）
+      await deliverReplies().catch(() => {})
     } finally {
       queueTicking = false
     }

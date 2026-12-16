@@ -27,14 +27,20 @@ export function pollSessionPrs(
 ) {
   let alive = true
   let lastStart = -Infinity
+  /** 取得ごとの番号と、画面に出した一番新しい番号。見切ったあとに返った古い応答で巻き戻さない（#941） */
+  let started = 0
+  let shown = 0
   const load = async () => {
     if (tab.hidden) return
     lastStart = Date.now()
+    const mine = ++started
     const data = await fetchPrs()
-    if (alive) setRepos(data.available ? data.repos : NO_REPOS)
+    if (!alive || mine < shown) return
+    shown = mine
+    setRepos(data.available ? data.repos : NO_REPOS)
   }
-  // 既定の 60 秒で見切ると、遅い応答が次の結果を上書きできる。復帰時の取得も完了を待つ（#941）
-  const loop = pollLoop(load, () => SESSION_PRS_MS, { stallMs: 0 })
+  // 見切り（既定の 60 秒）は残す。返らない 1 本で二度と取り直さなくならないように（#765）。巻き戻りは番号で防ぐ
+  const loop = pollLoop(load, () => SESSION_PRS_MS)
   const onVisible = () => {
     if (!tab.hidden && Date.now() - lastStart >= SESSION_PRS_MS) loop.kick()
   }

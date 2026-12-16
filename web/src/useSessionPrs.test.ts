@@ -27,28 +27,36 @@ function start(hidden = false) {
   return { requests, shown, hide, stop }
 }
 
-test('PR 一覧の応答が 60 秒を超えても、タイマーと複数回のタブ復帰で取得が重ならない（#941）', async () => {
-  const { requests, shown, hide, stop } = start()
+test('PR 一覧の応答が 60 秒を超えたら見切って取り直し、あとで返った古い応答では巻き戻らない（#941）', async () => {
+  const { requests, shown, stop } = start()
   assert.equal(requests.length, 1)
-  mock.timers.tick(SESSION_PRS_MS)
-  hide(true)
-  hide(false)
-  mock.timers.tick(SESSION_PRS_MS)
-  hide(true)
-  hide(false)
-  assert.equal(requests.length, 1, '前の応答が返るまで次を送らない')
-  requests[0]!.reply('repo-a')
+  mock.timers.tick(SESSION_PRS_MS - 1)
+  assert.equal(requests.length, 1, '見切るまでは重ねない')
+  mock.timers.tick(1)
+  assert.equal(requests.length, 2, '返らない 1 本で止まらない')
+  requests[1]!.reply('repo-new')
   await flush()
-  assert.equal(requests.length, 2, '復帰時の取得は完了後の 1 回にまとめる')
-  requests[1]!.reply('repo-b')
+  requests[0]!.reply('repo-old')
   await flush()
-  assert.deepEqual(shown.map((repos) => repos[0]?.repo), ['repo-a', 'repo-b'])
+  assert.deepEqual(shown.map((repos) => repos[0]?.repo), ['repo-new'], '古い応答は捨てる')
+  stop()
+})
+
+test('見切った古い応答が先に返れば出し、あとの新しい応答で置き換える', async () => {
+  const { requests, shown, stop } = start()
+  mock.timers.tick(SESSION_PRS_MS)
+  assert.equal(requests.length, 2)
+  requests[0]!.reply('repo-old')
+  await flush()
+  requests[1]!.reply('repo-new')
+  await flush()
+  assert.deepEqual(shown.map((repos) => repos[0]?.repo), ['repo-old', 'repo-new'])
   stop()
 })
 
 test('PR 一覧の定期取得は応答から 60 秒待つ。復帰後また隠れたら保留中の取得も行わない', async () => {
   const { requests, hide, stop } = start()
-  mock.timers.tick(2 * SESSION_PRS_MS)
+  mock.timers.tick(SESSION_PRS_MS - 1)
   assert.equal(requests.length, 1)
   requests[0]!.reply('repo-a')
   await flush()
@@ -82,6 +90,7 @@ test('非表示では取得せず、短いタブ切り替えでは間隔を縮�
   hide(false)
   assert.equal(requests.length, 1)
   mock.timers.tick(1)
+  assert.equal(requests.length, 2)
   requests[1]!.fail()
   await flush()
   assert.equal(shown.length, 1)
@@ -95,7 +104,7 @@ test('非表示では取得せず、短いタブ切り替えでは間隔を縮�
 test('アンマウント後は遅い応答を捨て、予約済みの再取得もタブ復帰も無視する', async () => {
   const { requests, shown, hide, stop } = start()
   hide(true)
-  mock.timers.tick(SESSION_PRS_MS)
+  mock.timers.tick(SESSION_PRS_MS - 1)
   hide(false)
   stop()
   requests[0]!.reply('repo-a')

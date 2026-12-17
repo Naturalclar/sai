@@ -329,6 +329,8 @@ export const api = {
   roomRead: (thread: string, cursor: number) => sendJSON<{ ok: true }>('POST', '/api/room/read', { thread, cursor }),
   /** 投稿を消す（本文はディスクからも消える） */
   roomDelete: (id: string) => sendRaw<{ ok: true }>('DELETE', `/api/room/messages/${encodeURIComponent(id)}`),
+  /** スレッドを題名ごと消す */
+  roomDeleteThread: (thread: string) => sendRaw<{ ok: true }>('DELETE', `/api/room/threads/${encodeURIComponent(thread)}`),
   roomClose: (thread: string, closed: boolean) => sendJSON<{ ok: true }>('POST', `/api/room/threads/${encodeURIComponent(thread)}/close`, { closed }),
   /** dots との会話ログ（#872）。受信箱を読むだけ */
   dots: () => getJSON<DotsResponse>('/api/dots'),

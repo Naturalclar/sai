@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { advanceRoomRead, emptyRoom, isRoomUnread, parseRoom, pruneRoom, roomAgentRefusal, roomTextRefusal, roomThreads, roomTitle } from '../../shared/room.ts'
+import { advanceRoomRead, emptyRoom, isRoomUnread, parseRoom, pruneRoom, roomAck, roomAgentRefusal, roomTextRefusal, roomThreads, roomTitle } from '../../shared/room.ts'
 import type { RoomAuthor, RoomMessage, RoomState, RoomThreadSummary, RoomVia } from '../../shared/room.ts'
 
 export const ROOM_FILE = 'room.json'
@@ -91,7 +91,8 @@ export class RoomStore {
       const { state, result } = change(pruneRoom(was, this.now()))
       if (state !== was) {
         await mkdir(dirname(this.path), { recursive: true })
-        const tmp = `${this.path}.${process.pid}.tmp`
+        // 名前を固定する。書いている途中で落ちて残っても次の書き込みが上書きするので、あとで消した本文がそこに残らない
+        const tmp = `${this.path}.tmp`
         try {
           await writeFile(tmp, JSON.stringify(state) + '\n', { encoding: 'utf-8', mode: 0o600 })
           await rename(tmp, this.path)
@@ -129,7 +130,7 @@ export class RoomStore {
   }
 
   /** 古い順に `limit` 件。消した投稿は返さない */
-  async read(who: RoomAuthor, q: RoomQuery): Promise<{ messages: RoomMessage[]; more: boolean }> {
+  async read(who: RoomAuthor, q: RoomQuery): Promise<{ messages: RoomMessage[]; more: boolean; ack: ReturnType<typeof roomAck> }> {
     const state = await this.current()
     if (q.thread !== undefined && !state.threads.some((t) => t.id === q.thread)) throw new RoomRefusal('そのスレッドが見つかりません', 404)
     const hits = state.messages.filter(
@@ -147,7 +148,7 @@ export class RoomStore {
       if (messages.length >= q.limit || (messages.length > 0 && chars > q.maxChars)) break
       messages.push(m)
     }
-    return { messages, more: messages.length < hits.length }
+    return { messages, more: messages.length < hits.length, ack: roomAck(state, who, messages, q.thread) }
   }
 
   /** 画面用。そのスレッドの新しい方から `limit` 件を古い順で（消した投稿は印だけ残す） */
@@ -220,6 +221,18 @@ export class RoomStore {
       if (hit.deleted_at) return { state, result: undefined }
       const gone: RoomMessage = { ...hit, text: '', deleted_at: new Date(this.now()).toISOString() }
       return { state: { ...state, messages: state.messages.map((m) => (m === hit ? gone : m)) }, result: undefined }
+    })
+  }
+
+  /** 人がスレッドを題名ごと消す。投稿も全部ファイルから消える */
+  deleteThread(id: string): Promise<void> {
+    return this.mutate((state) => {
+      if (!state.threads.some((t) => t.id === id)) throw new RoomRefusal('そのスレッドが見つかりません', 404)
+      const reads: RoomState['reads'] = {}
+      for (const [who, mark] of Object.entries(state.reads) as [RoomAuthor, RoomState['reads'][RoomAuthor] & object][]) {
+        reads[who] = { all: mark.all, threads: Object.fromEntries(Object.entries(mark.threads).filter(([t]) => t !== id)) }
+      }
+      return { state: { ...state, threads: state.threads.filter((t) => t.id !== id), messages: state.messages.filter((m) => m.thread !== id), reads }, result: undefined }
     })
   }
 

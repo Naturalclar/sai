@@ -94,6 +94,7 @@
 | `POST /api/room/read` | 人の既読を進める。body `{ "thread", "cursor" }`（`cursor` は投稿の `seq`）。戻さない。まだ無い番号は `400` |
 | `POST /api/room/threads/<id>/close` | スレッドを閉じる・開き直す。body `{ "closed": true / false }`。閉じている間は、だれも書けない |
 | `DELETE /api/room/messages/<id>` | 投稿を消す。本文は `room.json` からも消え、消した印だけ残る |
+| `DELETE /api/room/threads/<id>` | スレッドを題名・投稿ごと `room.json` から消す。印も残らない。無ければ `404` |
 | `GET /api/feed?days=3&project=` | 生の行と `replying` / `queued`。`project` は繰り返せる（#529）。アーカイブ済みセッションの行は除く |
 | `GET /api/search?q=&days=90` | 発言の本文で探す（#230）。`hits` は新しい順（上限 100 件、超えたら `truncated`）。1 件に `id` / `ts`（飛び先は `#/s/<id>?ts=<ts>&side=<who>`。#503）、`who`（`me` / `agent`）、`excerpt` と強調の場所 `hits`。舐めるのは `text` と `user_text` だけで `thinking` と待ちの行は見ない。`user_text` は SAI が頭に足した塊を外して見る（#841）。**アーカイブ済みも含む**。`q` が空（か空白だけ）なら行も読まず空で返す |
 

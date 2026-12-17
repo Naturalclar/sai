@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { RoomPostRequest } from '../../shared/room.ts'
 import { api } from './api'
 import type { PaneProps } from './App'
 import { BackLink } from './BackLink'
 import { usePolling } from './hooks'
 import { RoomComposer } from './RoomComposer'
-import { RoomMessageItem } from './RoomMessageItem'
-import { roomReadCursor } from './roomLog.ts'
+import { RoomMessages } from './RoomMessages'
+import { RoomThreadActions } from './RoomThreadActions'
 import { RoomThreadItem } from './RoomThreadItem'
 
 const PAGE = 200
@@ -23,26 +23,12 @@ export function RoomView({ thread, onStatus, onOpenSidebar }: { thread: string |
   const { data, error, updatedAt } = usePolling(() => api.room(thread, limit), [thread, limit, nonce], { resetKey: `room:${thread ?? ''}` })
   useEffect(() => onStatus(updatedAt, error), [updatedAt, error, onStatus])
   const [failed, setFailed] = useState('')
+  const [drafts] = useState(() => new Map<string, string>())
 
   const threads = data?.threads ?? []
   const current = threads.find((t) => t.id === thread)
   const messages = data?.messages ?? []
   const refresh = () => setNonce((n) => n + 1)
-
-  // 新しい投稿が来たら下まで送る（前の投稿を出したときは送らない）
-  const listRef = useRef<HTMLDivElement>(null)
-  const lastSeq = messages.at(-1)?.seq ?? 0
-  useEffect(() => {
-    const el = listRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [lastSeq, thread])
-
-  // 開いて見えている投稿まで既読にする。失敗しても未読のまま残るだけ（次の取り直しでまた試す）
-  const cursor = roomReadCursor(current, messages)
-  useEffect(() => {
-    if (cursor === null || thread === null || document.hidden) return
-    api.roomRead(thread, cursor).catch(() => {})
-  }, [cursor, thread, updatedAt])
 
   const act = async (run: () => Promise<unknown>) => {
     setFailed('')
@@ -78,32 +64,33 @@ export function RoomView({ thread, onStatus, onOpenSidebar }: { thread: string |
           {thread === null ? (
             <>
               <div className="empty">{data ? (threads.length ? 'スレッドを選ぶか、下から新しく始めます' : 'まだスレッドがありません。下から始めます') : '読み込み中…'}</div>
-              <RoomComposer key="room-new" thread={null} onSend={send} />
+              <RoomComposer key="room-new" thread={null} onSend={send} drafts={drafts} />
             </>
           ) : !current ? (
-            <div className="empty">{data ? 'このスレッドはありません（保持の期限を過ぎると消えます）' : '読み込み中…'}</div>
+            <div className="empty">{data ? 'このスレッドはありません（消したか、保持の期限を過ぎました）' : '読み込み中…'}</div>
           ) : (
             <>
               <div className="room-head">
                 <a className="back" href="#/room">← スレッド</a>
                 <h2>{current.title}</h2>
-                <button type="button" onClick={() => void act(() => api.roomClose(current.id, !current.closed_at))}>{current.closed_at ? '開き直す' : 'スレッドを閉じる'}</button>
+                <RoomThreadActions key={`act:${current.id}`} closed={current.closed_at !== undefined} onClose={(closed) => act(() => api.roomClose(current.id, closed))} onDelete={() => act(() => api.roomDeleteThread(current.id))} />
               </div>
               {failed && <div className="dots-error">できませんでした: {failed}</div>}
-              <div className="chat room-log" ref={listRef}>
-                {data?.older && (
-                  <button type="button" className="room-older" onClick={() => setGrown({ thread, limit: limit + PAGE })}>前の投稿を出す</button>
-                )}
-                {messages.map((m) => (
-                  <RoomMessageItem key={`msg:${m.id}`} message={m} messages={messages} onDelete={() => act(() => api.roomDelete(m.id))} />
-                ))}
-              </div>
+              <RoomMessages
+                key={`log:${current.id}`}
+                thread={current}
+                messages={messages}
+                older={data?.older ?? false}
+                updatedAt={updatedAt}
+                onOlder={() => setGrown({ thread, limit: limit + PAGE })}
+                onDelete={(id) => act(() => api.roomDelete(id))}
+              />
               {current.closed_at ? (
                 <div className="room-note">閉じたスレッドです。開き直すまで、だれも書けません</div>
               ) : (
                 <>
                   {current.paused && <div className="room-note">エージェントだけの投稿が続いたので止まっています。あなたが書くと、また書けるようになります</div>}
-                  <RoomComposer key={`room:${current.id}`} thread={current.id} onSend={send} />
+                  <RoomComposer key={`room:${current.id}`} thread={current.id} onSend={send} drafts={drafts} />
                 </>
               )}
             </>

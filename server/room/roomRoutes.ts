@@ -20,6 +20,7 @@ export const isRoomPath = (path: string): boolean => path === ROOM_PATH || path.
 const MAX_ROOM_BYTES = ROOM_TEXT_MAX * 12 + 2048
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 const MESSAGE_PATH = new RegExp(`^${ROOM_PATH}/messages/(${UUID})$`)
+const THREAD_PATH = new RegExp(`^${ROOM_PATH}/threads/(${UUID})$`)
 const CLOSE_PATH = new RegExp(`^${ROOM_PATH}/threads/(${UUID})/close$`)
 /** 画面が 1 度に読む件数の既定と上限 */
 const TAIL_DEFAULT = 200
@@ -45,9 +46,11 @@ export function createRoomRoutes(
 
   const write = async (req: IncomingMessage, res: ServerResponse, path: string, method: string) => {
     const message = MESSAGE_PATH.exec(path)
-    if (message) {
+    const whole = THREAD_PATH.exec(path)
+    if (message || whole) {
       if (method !== 'DELETE') return error(res, 405, 'method not allowed')
-      await room.deleteMessage(message[1]!)
+      if (whole) await room.deleteThread(whole[1]!)
+      else await room.deleteMessage(message![1]!)
       return json(res, { ok: true })
     }
     const close = CLOSE_PATH.exec(path)

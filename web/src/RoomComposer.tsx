@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { RoomPostRequest } from '../../shared/room.ts'
 import { ROOM_TEXT_MAX, ROOM_TITLE_MAX } from '../../shared/room.ts'
 
@@ -7,16 +7,32 @@ interface Props {
   thread: string | null
   /** 書けたらスレッドの id を返す。断られたら投げる */
   onSend: (body: RoomPostRequest) => Promise<string>
+  /** 打ちかけの置き場（スレッドの id → 本文）。別のスレッドを見て戻っても消えないように、画面が開いている間だけ持つ */
+  drafts: Map<string, string>
 }
 
 /** ルームに人として書く欄（#951）。⌘Enter / Ctrl+Enter でも送る。断られたら本文は残して理由を出す */
-export function RoomComposer({ thread, onSend }: Props) {
+export function RoomComposer({ thread, onSend, drafts }: Props) {
+  const draftKey = thread ?? ''
   const [title, setTitle] = useState('')
-  const [text, setText] = useState('')
+  const [text, setTextState] = useState(() => drafts.get(draftKey) ?? '')
+  const setText = (v: string) => {
+    drafts.set(draftKey, v)
+    setTextState(v)
+  }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const over = [...text.trim()].length > ROOM_TEXT_MAX
   const can = text.trim() !== '' && (thread !== null || title.trim() !== '') && !busy && !over
+
+  // 送っている間に別の画面へ移ったら、終わっても引き戻さない
+  const here = useRef(true)
+  useEffect(() => {
+    here.current = true
+    return () => {
+      here.current = false
+    }
+  }, [])
 
   const submit = async () => {
     if (!can) return
@@ -24,9 +40,10 @@ export function RoomComposer({ thread, onSend }: Props) {
     setError('')
     try {
       const at = await onSend(thread === null ? { title, text } : { thread, text })
-      setText('')
+      // 送っている間に打ち足した・直した分は残す
+      if ((drafts.get(draftKey) ?? '') === text) setText('')
       setTitle('')
-      if (thread === null) location.hash = `#/room/${at}`
+      if (thread === null && here.current) location.hash = `#/room/${at}`
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {

@@ -61,7 +61,7 @@ export function roomTools(room: RoomStore, access: McpAccess, log: (line: string
       name: 'sai_room_read',
       scope: 'room',
       description:
-        `ルームの投稿を古い順に JSON で返す。thread・after（前に返った cursor より後）・since（時刻）・unread（自分の未読だけ）で絞れる。**読むだけでは既読にならない**ので、読み終えたら返ってきた ack の中身をそのまま sai_room_ack に渡す。more: true なら after に最後の cursor を入れて続きを読む。${ROOM_DATA_NOTE}`,
+        `ルームの投稿を古い順に JSON で返す。thread・after（前に返った cursor より後）・since（時刻）・unread（自分の未読だけ）で絞れる。**読むだけでは既読にならない**ので、読み終えたら返ってきた ack の中身をそのまま sai_room_ack に渡す。more: true なら after に最後の cursor を入れて続きを読む。ack が null なら、それより前にまだ返していない未読がある（前のページの ack を先に渡すか、unread: true で読み直す）。${ROOM_DATA_NOTE}`,
       inputSchema: {
         type: 'object',
         properties: {
@@ -80,10 +80,7 @@ export function roomTools(room: RoomStore, access: McpAccess, log: (line: string
         if (since !== undefined && !Number.isFinite(since)) throw new RoomRefusal('since は ISO の時刻で渡してください')
         if (args.unread !== undefined && typeof args.unread !== 'boolean') throw new RoomRefusal('unread は true か false で渡してください')
         const limit = Math.min(LIMIT_MAX, Math.max(1, cursorOf(args, 'limit') ?? LIMIT_DEFAULT))
-        const { messages, more } = await room.read(who, { thread, after, since, unread: args.unread === true, limit, maxChars: READ_CHARS_MAX })
-        const last = messages.at(-1)
-        // since で絞ったときは出さない（それより前の未読まで既読になる）
-        const ack = last && since === undefined ? { cursor: last.seq, ...(thread === undefined ? {} : { thread }) } : null
+        const { messages, more, ack } = await room.read(who, { thread, after, since, unread: args.unread === true, limit, maxChars: READ_CHARS_MAX })
         return textResult(JSON.stringify({ you: who, note: ROOM_DATA_NOTE, messages: messages.map(shown), more, ack }))
       }),
     },
@@ -113,7 +110,7 @@ export function roomTools(room: RoomStore, access: McpAccess, log: (line: string
     {
       name: 'sai_room_ack',
       scope: 'room',
-      description: 'ルームの投稿を cursor まで既読にする（自分の分だけ。戻せない）。sai_room_read が返した ack をそのまま渡す。thread を渡すとそのスレッドだけ、省くと全部のスレッドが対象',
+      description: 'ルームの投稿を cursor まで既読にする（自分の分だけ。戻せない）。sai_room_read が返した ack をそのまま渡す（null なら渡さない）。thread を渡すとそのスレッドだけ、省くと全部のスレッドが対象',
       inputSchema: {
         type: 'object',
         properties: { cursor: { type: 'number', description: 'ここまで読んだ（sai_room_read が返した番号）' }, thread: { type: 'string', description: 'スレッドの id（省くと全部）' } },

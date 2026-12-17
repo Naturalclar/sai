@@ -116,6 +116,18 @@ export function advanceRoomRead(mark: RoomReadMark | undefined, cursor: number, 
   return { all: was.all, threads: { ...was.threads, [thread]: Math.max(was.threads[thread] ?? 0, cursor) } }
 }
 
+/**
+ * 読んだ分を既読にするときに渡す値。**返していない未読が、それより前の同じ範囲に残っていれば null**
+ * （`after` / `since` で絞った読みをそのまま既読にすると、一度も見せていない投稿が未読に出なくなる）
+ */
+export function roomAck(state: RoomState, who: RoomAuthor, shown: readonly RoomMessage[], thread?: string): { cursor: number; thread?: string } | null {
+  const last = shown.at(-1)
+  if (!last) return null
+  const ids = new Set(shown.map((m) => m.id))
+  const missed = state.messages.some((m) => m.seq < last.seq && (thread === undefined || m.thread === thread) && !ids.has(m.id) && isRoomUnread(m, who, state.reads[who]))
+  return missed ? null : { cursor: last.seq, ...(thread === undefined ? {} : { thread }) }
+}
+
 /** スレッドの末尾で、人が書かないままエージェントの投稿が続いている数。人が消した投稿も数える */
 export function roomAgentStreak(messages: readonly RoomMessage[], thread: string): number {
   let n = 0
@@ -186,9 +198,15 @@ export interface RoomThreadSummary extends RoomThread {
 /** 新しく動いた順 */
 export function roomThreads(state: RoomState, who: RoomAuthor): RoomThreadSummary[] {
   const mark = state.reads[who]
+  const byThread = new Map<string, RoomMessage[]>()
+  for (const m of state.messages) {
+    const list = byThread.get(m.thread)
+    if (list) list.push(m)
+    else byThread.set(m.thread, [m])
+  }
   const out: RoomThreadSummary[] = []
   for (const t of state.threads) {
-    const own = state.messages.filter((m) => m.thread === t.id)
+    const own = byThread.get(t.id) ?? []
     const last = own.at(-1)
     if (!last) continue
     out.push({

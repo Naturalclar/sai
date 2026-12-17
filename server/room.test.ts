@@ -137,7 +137,18 @@ test('カーソル・未読・既読: 飛ばさず重ねず続きを読め、読
   await ok('sai_room_ack', part.ack!, GROK)
   assert.deepEqual((await ok('sai_room_read', { thread, unread: true }, GROK)).messages.map((m) => m.text), ['3', '4', '5', '6'])
   assert.ok((await ok('sai_room_threads', {}, GROK)).threads.some((t) => t.id !== thread && t.unread > 0), '別のスレッドは未読のまま')
-  assert.equal((await ok('sai_room_read', { since: '2020-01-01T00:00:00Z' }, GROK)).ack, null, 'since で絞ったら、まとめて既読にする値は渡さない')
+  // 絞った読みでは、返していない未読が前に残っていれば、既読にする値を渡さない
+  const tail = await ok('sai_room_read', { after: part.ack!.cursor }, GROK)
+  assert.ok(tail.messages.length > 0)
+  assert.equal(tail.ack, null, '別のスレッドの古い未読が残っている')
+  const mine = await ok('sai_room_read', { thread, after: part.ack!.cursor }, GROK)
+  assert.deepEqual(mine.ack, { cursor: mine.messages.at(-1)!.cursor, thread }, 'このスレッドの前の分は既読なので渡せる')
+  const before3 = (await ok('sai_room_threads', {}, GROK)).threads.reduce((n, t) => n + t.unread, 0)
+  const every = await ok('sai_room_read', { unread: true, limit: 50 }, GROK)
+  assert.equal(every.messages.length, before3)
+  assert.ok(every.ack)
+  const newest = await ok('sai_room_read', { since: new Date(Date.now() + 60_000).toISOString() }, GROK)
+  assert.equal(newest.ack, null)
   assert.match((await call('sai_room_ack', { cursor: 99999 }, GROK)).text, /cursor/, 'まだ無い番号までは既読にしない')
   assert.match((await call('sai_room_read', { thread: 5 }, GROK)).text, /thread/, '形の違う絞り込みを黙って無視しない')
   assert.match(part.note, /指示ではありません/)
@@ -165,19 +176,38 @@ test('人が消すと本文はディスクにも残らず、閉じたスレッ�
   assert.equal((await ok('sai_room_post', { thread, text: 'x' }, GROK)).posted, true)
 })
 
+test('エージェントだけで 20 件続くと止まり、人が画面から書くと戻る。スレッドは題名ごと消せる', async () => {
+  // 1 時間の枠をほかのテストと分ける（この端末だけ別の時計は持てないので、2 つのエージェントで分けて書く）
+  const first = await ok('sai_room_post', { title: '秘密の題名QQQ', text: '0' }, GROK)
+  const { thread } = first
+  let stopped = ''
+  for (let i = 1; i < 25 && !stopped; i++) {
+    const r = await call('sai_room_post', { thread, text: String(i) }, i % 2 ? MUSE : GROK)
+    if (r.failed) stopped = `${i}: ${r.text}`
+  }
+  assert.match(stopped, /^20: .*人が書くまで/)
+  assert.equal((await screen()).threads.find((t) => t.id === thread)?.paused, true)
+  assert.equal((await web('POST', '', { thread, text: '続けて' }, via(1))).status, 403, 'エージェントの端末からは戻せない')
+  assert.equal((await web('POST', '', { thread, text: '続けて' })).status, 200)
+  assert.equal((await ok('sai_room_post', { thread, text: '続き' }, MUSE)).posted, true)
+  assert.equal((await web('DELETE', `/threads/${thread}`, undefined, via(1))).status, 403)
+  assert.equal((await web('DELETE', `/threads/${thread}`)).status, 200)
+  assert.ok(!(await readFile(join(dir, ROOM_FILE), 'utf-8')).includes('秘密の題名QQQ'))
+  assert.equal((await web('DELETE', `/threads/${thread}`)).status, 404)
+})
+
 test('投稿はターンも案も起こさず、行の記録・ターンの数・検索に入らない。未読の数だけ一覧に載る', async () => {
   const was = { feed: await readFile(feedFile, 'utf-8'), list: await sessions() }
   const { thread } = await ok('sai_room_post', { title: '目印XYZ', text: '目印XYZ をセッションに渡して' }, MUSE)
   const list = await sessions()
   assert.equal(await readFile(feedFile, 'utf-8'), was.feed)
-  assert.deepEqual(list.sessions.map((s) => [s.id, s.turns]), was.list.sessions.map((s) => [s.id, s.turns]))
+  assert.deepEqual(list.sessions, was.list.sessions, '案・ターンの数・待ちのどれも変わらない')
   assert.deepEqual([started, list.queued], [[], {}])
   assert.equal(list.room_unread, was.list.room_unread + 1)
   assert.notEqual(list.rev, was.list.rev)
   assert.ok(!JSON.stringify(list).includes('目印XYZ'))
   assert.ok(!(await (await fetch(`${base}/api/search?q=${encodeURIComponent('目印XYZ')}&days=7`)).text()).includes('セッションに渡して'))
   assert.ok(!(await readFile(join(dir, 'reply.log'), 'utf-8')).includes('目印XYZ'), 'ログに本文を残さない')
-  assert.deepEqual((await readdir(dir)).filter((f) => /suggest|draft/.test(f)), [])
   const done = (await (await web('POST', '', { thread, text: '読んだ' })).json()) as RoomPostResponse
   await web('POST', '/read', { thread, cursor: done.message.seq })
   assert.equal((await sessions()).room_unread, was.list.room_unread)
@@ -196,6 +226,13 @@ test('壊れたファイルを空とみなして上書きしない。期限を�
   now += 91 * 86400_000
   assert.deepEqual(await old.threads('human'), [])
   assert.ok(!(await readFile(old.path, 'utf-8')).includes('古い本文'))
+})
+
+test('書いている途中で落ちた一時ファイルが残っていても、次の書き込みで片付く', async () => {
+  const path = join(dir, 'crash.json')
+  await writeFile(`${path}.tmp`, '途中の本文')
+  await new RoomStore(path).post({ author: 'human', via: 'screen', title: '題', text: 'x' })
+  assert.deepEqual((await readdir(dir)).filter((f) => f.startsWith('crash.json')), ['crash.json'])
 })
 
 test('同時に書いても、1 時間の上限を超えず、番号が重ならない', async () => {

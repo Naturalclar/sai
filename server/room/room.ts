@@ -72,28 +72,37 @@ export class RoomStore {
     this.now = now
   }
 
+  /** ディスクから読む。署名は中身より先に取る（読んでいる間に変わっていたら、次に食い違って読み直す） */
+  private async fromDisk(): Promise<{ state: RoomState; sign: string }> {
+    const sign = await signature(this.path)
+    let raw: string
+    try {
+      raw = await readFile(this.path, 'utf-8')
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { state: emptyRoom(), sign }
+      throw err
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      parsed = null
+    }
+    const state = parseRoom(parsed)
+    if (!state) throw new Error(`${ROOM_FILE} が読めません（壊れているか、知らない形）。上書きしないように止めています`)
+    return { state, sign }
+  }
+
+  /** 覚えている中身が、いまのファイルと同じなら返す。比べるのは署名を待った**後**の値（待つ間に別の読みが古い中身を入れることがある） */
+  private async remembered(): Promise<RoomState | null> {
+    const sign = await signature(this.path)
+    return this.state && this.signed === sign ? this.state : null
+  }
+
   private async load(): Promise<RoomState> {
-    if (this.state && this.signed === (await signature(this.path))) return this.state
-    this.loading ??= (async () => {
-      // 署名は中身と同じ読みの中で、先に取る。読んでいる間に変わっていたら、次に食い違って読み直す
-      const sign = await signature(this.path)
-      let raw: string
-      try {
-        raw = await readFile(this.path, 'utf-8')
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { state: emptyRoom(), sign }
-        throw err
-      }
-      let parsed: unknown
-      try {
-        parsed = JSON.parse(raw)
-      } catch {
-        parsed = null
-      }
-      const state = parseRoom(parsed)
-      if (!state) throw new Error(`${ROOM_FILE} が読めません（壊れているか、知らない形）。上書きしないように止めています`)
-      return { state, sign }
-    })().finally(() => {
+    const known = await this.remembered()
+    if (known) return known
+    this.loading ??= this.fromDisk().finally(() => {
       this.loading = null
     })
     const { state, sign } = await this.loading
@@ -106,7 +115,8 @@ export class RoomStore {
   /** 変更を 1 本ずつ流す。`change` が同じ state を返したら書かない */
   private mutate<T>(change: (state: RoomState) => { state: RoomState; result: T }): Promise<T> {
     const job = this.writing.then(async () => {
-      const was = await this.load()
+      // 並行の読み（`loading`）には相乗りしない。始まったのが前の書き込みより先だと、古い中身に足して書いてしまう
+      const was = (await this.remembered()) ?? (await this.fromDisk()).state
       const { state, result } = change(pruneRoom(was, this.now()))
       if (state !== was) {
         await mkdir(dirname(this.path), { recursive: true })

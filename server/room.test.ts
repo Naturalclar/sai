@@ -37,6 +37,7 @@ const LAPTOP = via(3)
 const ROOM_TOOLS = ['sai_room_ack', 'sai_room_post', 'sai_room_read', 'sai_room_threads']
 
 let dir: string
+let work: string
 let server: Server
 let base: string
 let feedFile: string
@@ -64,9 +65,11 @@ const sessions = async () => (await (await fetch(`${base}/api/sessions?days=7`))
 
 before(async () => {
   dir = await mkdtemp(join(tmpdir(), 'sai-room-'))
+  // 返信の口が cwd で断らないように、実在する場所（フィードの置き場の外）にする
+  work = await mkdtemp(join(tmpdir(), 'sai-room-work-'))
   const now = new Date()
   feedFile = join(dir, `${localDate(now.toISOString())}.jsonl`)
-  await writeFile(feedFile, JSON.stringify(row(now, 'A1', { repo: 'r', cwd: '/w/r', project: 'o/r' })) + '\n')
+  await writeFile(feedFile, JSON.stringify(row(now, 'A1', { repo: 'r', cwd: work, project: 'o/r' })) + '\n')
   const terminal = { tmux: { run: async () => { throw new Error('unused') } }, ps: async () => '' }
   const runner = { running: () => false, snapshot: () => ({}), async start(o: { id: string }) { started.push(o.id) } }
   const app = createApp(new FeedStore(dir), join(dir, 'dist'), runner as never, new Approvals(), new BuildFreshness(join(dir, 'dist'), [], 0), undefined, new Authenticator(async (a) => whois[a] ?? null), terminal)
@@ -78,6 +81,7 @@ before(async () => {
 after(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()))
   await rm(dir, { recursive: true, force: true })
+  await rm(work, { recursive: true, force: true })
 })
 
 test('ループバックと、room を与えていない端末には、ルームのツールを出さず呼べもしない', async () => {
@@ -246,6 +250,21 @@ test('別のサーバが同じ置き場に書いても、投稿を消さず、�
   await a.deleteMessage(message.id)
   await b.ack('human', 3)
   assert.ok(!(await readFile(path, 'utf-8')).includes('消す本文'))
+})
+
+test('書く前の確かめの間に、並行の読みが古い中身を入れても、投稿を消さない', async () => {
+  const path = join(dir, 'race.json')
+  const store = new RoomStore(path)
+  const inside = store as unknown as { state: unknown; signed: string }
+  const { message } = await store.post({ author: 'human', via: 'screen', title: '題', text: 'A' })
+  const stale = { state: inside.state, signed: inside.signed }
+  await store.post({ author: 'human', via: 'screen', thread: message.thread, text: 'B' })
+  const writing = store.post({ author: 'human', via: 'screen', thread: message.thread, text: 'C' })
+  // 署名（stat）を待っている間に、遅れて終わった読みが A までの中身を入れた形
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+  Object.assign(inside, stale)
+  await writing
+  assert.deepEqual((await new RoomStore(path).current()).messages.map((m) => m.text), ['A', 'B', 'C'])
 })
 
 test('同時に書いても、1 時間の上限を超えず、番号が重ならない', async () => {

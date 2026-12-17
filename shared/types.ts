@@ -1856,6 +1856,8 @@ export interface SessionsResponse {
    * これが変わると rev も変わる
    */
   agent_waiting: AgentWaitingMap
+  /** チャットルーム（#951）の、人の未読の数。**数だけ**。これが変わると rev も変わる */
+  room_unread: number
   /** 配っている web/dist/ が web/src / shared より古い（git pull のあと pnpm build していない）。これが変わると rev も変わる */
   build_stale: boolean
   /** 窓の中の一番新しい行の v（無い行は 1、行が無ければ 0）。RECORD_VERSION より小さければ記録側の record.py が古い */

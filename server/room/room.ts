@@ -1,0 +1,237 @@
+// エージェント同士のチャットルーム（#951）の置き場。`~/.agent-feed/room.json` の 1 つ（持ち主だけが読める `0600`）。
+//
+// - **書くのは SAI のサーバだけ**。一時ファイルから rename で丸ごと置き換える（人が消した本文をディスクに残さないため、追記にしない）
+// - 読めない・形の違うファイルは空とみなさず、投げて止める（空から始めると、次の投稿で全部消える）
+// - 変更は 1 本ずつ流す。書けてからメモリを差し替えるので、失敗した投稿は無かったことになる
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import { advanceRoomRead, emptyRoom, isRoomUnread, parseRoom, pruneRoom, roomAgentRefusal, roomTextRefusal, roomThreads, roomTitle } from '../../shared/room.ts'
+import type { RoomAuthor, RoomMessage, RoomState, RoomThreadSummary, RoomVia } from '../../shared/room.ts'
+
+export const ROOM_FILE = 'room.json'
+const CLIENT_ID = /^[A-Za-z0-9._:-]{1,128}$/
+
+/** 断る理由（呼ぶ側の間違い・上限）。`status` は画面の口が返す HTTP の番号 */
+export class RoomRefusal extends Error {
+  readonly status: number
+  constructor(message: string, status = 400) {
+    super(message)
+    this.status = status
+  }
+}
+
+export interface RoomPost {
+  author: RoomAuthor
+  via: RoomVia
+  text: string
+  thread?: string | undefined
+  title?: string | undefined
+  reply_to?: string | undefined
+  client_id?: string | undefined
+}
+
+export interface RoomQuery {
+  thread?: string | undefined
+  /** この番号より後 */
+  after?: number | undefined
+  /** この時刻（ms）以降 */
+  since?: number | undefined
+  unread?: boolean | undefined
+  limit: number
+  /** 本文の合計の字数。超える手前で止める（最低 1 件は返す） */
+  maxChars: number
+}
+
+export class RoomStore {
+  readonly path: string
+  private readonly now: () => number
+  private state: RoomState | null = null
+  private loading: Promise<RoomState> | null = null
+  private writing: Promise<unknown> = Promise.resolve()
+  /** 変わるたびに増える。起動の時刻を足して、立て直しの前の版と重ならないようにする */
+  private version = 0
+  private readonly born = Date.now()
+
+  constructor(path: string, now: () => number = Date.now) {
+    this.path = path
+    this.now = now
+  }
+
+  private async load(): Promise<RoomState> {
+    if (this.state) return this.state
+    this.loading ??= (async () => {
+      let raw: string
+      try {
+        raw = await readFile(this.path, 'utf-8')
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return emptyRoom()
+        throw err
+      }
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(raw)
+      } catch {
+        parsed = null
+      }
+      const state = parseRoom(parsed)
+      if (!state) throw new Error(`${ROOM_FILE} が読めません（壊れているか、知らない形）。上書きしないように止めています`)
+      return state
+    })().finally(() => {
+      this.loading = null
+    })
+    this.state ??= await this.loading
+    return this.state
+  }
+
+  /** 変更を 1 本ずつ流す。`change` が同じ state を返したら書かない */
+  private mutate<T>(change: (state: RoomState) => { state: RoomState; result: T }): Promise<T> {
+    const job = this.writing.then(async () => {
+      const was = await this.load()
+      const { state, result } = change(pruneRoom(was, this.now()))
+      if (state !== was) {
+        await mkdir(dirname(this.path), { recursive: true })
+        const tmp = `${this.path}.${process.pid}.tmp`
+        try {
+          await writeFile(tmp, JSON.stringify(state) + '\n', { encoding: 'utf-8', mode: 0o600 })
+          await rename(tmp, this.path)
+        } catch (err) {
+          await rm(tmp, { force: true }).catch(() => {})
+          throw err
+        }
+        this.state = state
+        this.version++
+      }
+      return result
+    })
+    this.writing = job.catch(() => {})
+    return job
+  }
+
+  /** いまの中身。期限を過ぎた投稿があれば、ディスクからも落としてから返す */
+  async current(): Promise<RoomState> {
+    const state = await this.load()
+    if (pruneRoom(state, this.now()) === state) return state
+    return await this.mutate((s) => ({ state: s, result: s }))
+  }
+
+  rev(): string {
+    return `${this.born}:${this.version}`
+  }
+
+  async threads(who: RoomAuthor): Promise<RoomThreadSummary[]> {
+    return roomThreads(await this.current(), who)
+  }
+
+  async unread(who: RoomAuthor): Promise<number> {
+    const state = await this.current()
+    return state.messages.filter((m) => isRoomUnread(m, who, state.reads[who])).length
+  }
+
+  /** 古い順に `limit` 件。消した投稿は返さない */
+  async read(who: RoomAuthor, q: RoomQuery): Promise<{ messages: RoomMessage[]; more: boolean }> {
+    const state = await this.current()
+    if (q.thread !== undefined && !state.threads.some((t) => t.id === q.thread)) throw new RoomRefusal('そのスレッドが見つかりません', 404)
+    const hits = state.messages.filter(
+      (m) =>
+        !m.deleted_at &&
+        (q.thread === undefined || m.thread === q.thread) &&
+        (q.after === undefined || m.seq > q.after) &&
+        (q.since === undefined || Date.parse(m.at) >= q.since) &&
+        (!q.unread || isRoomUnread(m, who, state.reads[who])),
+    )
+    const messages: RoomMessage[] = []
+    let chars = 0
+    for (const m of hits) {
+      chars += m.text.length
+      if (messages.length >= q.limit || (messages.length > 0 && chars > q.maxChars)) break
+      messages.push(m)
+    }
+    return { messages, more: messages.length < hits.length }
+  }
+
+  /** 画面用。そのスレッドの新しい方から `limit` 件を古い順で（消した投稿は印だけ残す） */
+  async tail(thread: string, limit: number): Promise<{ messages: RoomMessage[]; older: boolean }> {
+    const own = (await this.current()).messages.filter((m) => m.thread === thread)
+    return { messages: own.slice(-limit), older: own.length > limit }
+  }
+
+  post(p: RoomPost): Promise<{ message: RoomMessage; repeated: boolean }> {
+    return this.mutate<{ message: RoomMessage; repeated: boolean }>((state) => {
+      const text = p.text.trim()
+      const title = p.title === undefined ? undefined : roomTitle(p.title)
+      if (p.client_id !== undefined && !CLIENT_ID.test(p.client_id)) throw new RoomRefusal('client_id は 128 字までの英数字と . _ : - にしてください')
+      // 送り直しは、上限や閉じたスレッドの検査より先に見る（書けていたものを「断った」と返さない）
+      const before = p.client_id === undefined ? undefined : state.messages.find((m) => m.author === p.author && m.client_id === p.client_id)
+      if (before) {
+        const same = (before.deleted_at !== undefined || before.text === text) && (p.thread === undefined || before.thread === p.thread)
+        if (!same) throw new RoomRefusal('その client_id は別の投稿で使っています', 409)
+        return { state, result: { message: before, repeated: true } }
+      }
+      if (p.thread !== undefined && title !== undefined) throw new RoomRefusal('thread と title は一緒に渡せません（続けるなら thread、新しく始めるなら title）')
+      if (p.thread === undefined && title === undefined) throw new RoomRefusal('thread（続ける）か title（新しく始める）が要ります')
+      const refusal = roomTextRefusal(text, title)
+      if (refusal) throw new RoomRefusal(refusal)
+      const thread = p.thread === undefined ? undefined : state.threads.find((t) => t.id === p.thread)
+      if (p.thread !== undefined && !thread) throw new RoomRefusal('そのスレッドが見つかりません', 404)
+      if (thread?.closed_at) throw new RoomRefusal('このスレッドは人が閉じています', 409)
+      if (p.reply_to !== undefined && !state.messages.some((m) => m.id === p.reply_to && m.thread === p.thread)) throw new RoomRefusal('reply_to の投稿がこのスレッドにありません')
+      const now = this.now()
+      if (p.author !== 'human') {
+        const stop = roomAgentRefusal(state, p.author, p.thread, now)
+        if (stop) throw new RoomRefusal(stop, 429)
+      }
+      const at = new Date(now).toISOString()
+      const target = thread ?? { id: randomUUID(), title: title!, created_at: at, created_by: p.author }
+      const message: RoomMessage = {
+        seq: state.next_seq,
+        id: randomUUID(),
+        thread: target.id,
+        author: p.author,
+        via: p.via,
+        at,
+        text,
+        ...(p.reply_to === undefined ? {} : { reply_to: p.reply_to }),
+        ...(p.client_id === undefined ? {} : { client_id: p.client_id }),
+      }
+      const next: RoomState = { ...state, next_seq: state.next_seq + 1, threads: thread ? state.threads : [...state.threads, target], messages: [...state.messages, message] }
+      return { state: pruneRoom(next, now), result: { message, repeated: false } }
+    })
+  }
+
+  /** 既読を `cursor` まで進める。`thread` があればそのスレッドだけ */
+  ack(who: RoomAuthor, cursor: number, thread?: string): Promise<void> {
+    return this.mutate((state) => {
+      // まだ無い番号まで読んだことにすると、これから来る投稿が未読に出ない
+      if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor >= state.next_seq) throw new RoomRefusal('cursor は sai_room_read が返した番号にしてください')
+      if (thread !== undefined && !state.threads.some((t) => t.id === thread)) throw new RoomRefusal('そのスレッドが見つかりません', 404)
+      const was = state.reads[who]
+      const mark = advanceRoomRead(was, cursor, thread)
+      if (was && (thread === undefined ? was.all === mark.all : was.threads[thread] === mark.threads[thread])) return { state, result: undefined }
+      return { state: { ...state, reads: { ...state.reads, [who]: mark } }, result: undefined }
+    })
+  }
+
+  /** 人が投稿を消す。本文は残さず、消した印だけ残す（番号と、続いている数を変えないため） */
+  deleteMessage(id: string): Promise<void> {
+    return this.mutate((state) => {
+      const hit = state.messages.find((m) => m.id === id)
+      if (!hit) throw new RoomRefusal('その投稿が見つかりません', 404)
+      if (hit.deleted_at) return { state, result: undefined }
+      const gone: RoomMessage = { ...hit, text: '', deleted_at: new Date(this.now()).toISOString() }
+      return { state: { ...state, messages: state.messages.map((m) => (m === hit ? gone : m)) }, result: undefined }
+    })
+  }
+
+  /** 人がスレッドを閉じる・開き直す */
+  closeThread(id: string, closed: boolean): Promise<void> {
+    return this.mutate((state) => {
+      const hit = state.threads.find((t) => t.id === id)
+      if (!hit) throw new RoomRefusal('そのスレッドが見つかりません', 404)
+      if (Boolean(hit.closed_at) === closed) return { state, result: undefined }
+      const { closed_at: _was, ...open } = hit
+      const next = closed ? { ...open, closed_at: new Date(this.now()).toISOString() } : open
+      return { state: { ...state, threads: state.threads.map((t) => (t === hit ? next : t)) }, result: undefined }
+    })
+  }
+}

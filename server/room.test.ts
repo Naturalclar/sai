@@ -1,0 +1,207 @@
+// エージェント同士のチャットルーム（#951）。本物の createApp に一時の feed dir を渡し、MCP と画面の口から読み書きする。
+// 名前・本文は作り物だけ。セッションは起こさない
+import { after, before, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import type { Server } from 'node:http'
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { RoomPostResponse, RoomResponse } from '../shared/room.ts'
+import type { SessionsResponse } from '../shared/types.ts'
+import { createApp } from './app.ts'
+import { Approvals } from './approvals/approvals.ts'
+import { Authenticator } from './auth.ts'
+import type { WhoisInfo } from './auth.ts'
+import { BuildFreshness } from './local/buildFreshness.ts'
+import { MCP_CAP } from './mcp/access.ts'
+import { ROOM_FILE, RoomStore } from './room/room.ts'
+import { localDate } from './rows/aggregate.ts'
+import { row } from './rows/aggregate.test.ts'
+import { FeedStore } from './rows/store.ts'
+
+const LOGIN = 'me@example.com'
+const device = (node: string, ...caps: unknown[]): WhoisInfo => ({ login: LOGIN, tagged: false, node, caps: { [MCP_CAP]: caps } })
+/** どの端末も同じログイン（人と同じ）。名前は capability だけで決まる */
+const whois: Record<string, WhoisInfo> = {
+  '100.64.0.1': device('agent-a', { tools: ['read', 'draft', 'send'] }, { tools: ['room'], room_as: 'muse' }),
+  '100.64.0.2': device('agent-b', { tools: ['room'], room_as: 'grokbot' }),
+  '100.64.0.3': device('laptop', { tools: ['read', 'draft', 'send'] }),
+  '100.64.0.4': device('both', { tools: ['room'], room_as: 'muse' }, { room_as: 'dots' }),
+  '100.64.0.5': device('typo', { tools: ['room'], room_as: 'human' }),
+}
+const via = (n: number) => ({ 'Tailscale-User-Login': LOGIN, 'X-Forwarded-For': `100.64.0.${n}` })
+const MUSE = via(1)
+const GROK = via(2)
+const LAPTOP = via(3)
+const ROOM_TOOLS = ['sai_room_ack', 'sai_room_post', 'sai_room_read', 'sai_room_threads']
+
+let dir: string
+let server: Server
+let base: string
+let feedFile: string
+const started: string[] = []
+
+const rpc = async (method: string, params: object, headers: Record<string, string>) => {
+  const res = await fetch(`${base}/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })
+  return (await res.json()) as { result: { tools?: { name: string }[]; instructions?: string; isError?: boolean; content?: { text: string }[] } }
+}
+const tools = async (headers: Record<string, string>) => ((await rpc('tools/list', {}, headers)).result.tools ?? []).map((t) => t.name).filter((n) => n.startsWith('sai_room'))
+const call = async (name: string, args: object, headers: Record<string, string>) => {
+  const { result } = await rpc('tools/call', { name, arguments: args }, headers)
+  return { failed: result.isError === true, text: result.content?.[0]?.text ?? '' }
+}
+interface Got { you: string; note: string; more: boolean; ack: { cursor: number; thread?: string } | null; messages: { cursor: number; id: string; text: string; author: string; thread: string }[]; threads: { id: string; unread: number; paused: boolean; closed: boolean }[]; posted: boolean; cursor: number; id: string; thread: string; unread: number }
+const ok = async (name: string, args: object, headers: Record<string, string>): Promise<Got> => {
+  const r = await call(name, args, headers)
+  assert.equal(r.failed, false, r.text)
+  return JSON.parse(r.text) as Got
+}
+const web = (method: string, path: string, body?: object, headers: Record<string, string> = { Origin: base }) =>
+  fetch(`${base}/api/room${path}`, { method, headers: { 'Content-Type': 'application/json', ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) })
+const screen = async (thread = '') => (await (await fetch(`${base}/api/room${thread ? `?thread=${thread}` : ''}`)).json()) as RoomResponse
+const sessions = async () => (await (await fetch(`${base}/api/sessions?days=7`)).json()) as SessionsResponse
+
+before(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'sai-room-'))
+  const now = new Date()
+  feedFile = join(dir, `${localDate(now.toISOString())}.jsonl`)
+  await writeFile(feedFile, JSON.stringify(row(now, 'A1', { repo: 'r', cwd: dir, project: 'o/r' })) + '\n')
+  const terminal = { tmux: { run: async () => { throw new Error('unused') } }, ps: async () => '' }
+  const runner = { running: () => false, snapshot: () => ({}), async start(o: { id: string }) { started.push(o.id) } }
+  const app = createApp(new FeedStore(dir), join(dir, 'dist'), runner as never, new Approvals(), new BuildFreshness(join(dir, 'dist'), [], 0), undefined, new Authenticator(async (a) => whois[a] ?? null), terminal)
+  server = createServer((req, res) => void app(req, res))
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const addr = server.address()
+  base = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`
+})
+after(async () => {
+  await new Promise<void>((resolve) => server.close(() => resolve()))
+  await rm(dir, { recursive: true, force: true })
+})
+
+test('ループバックと、room を与えていない端末には、ルームのツールを出さず呼べもしない', async () => {
+  for (const who of [{}, LAPTOP]) {
+    assert.deepEqual(await tools(who), [])
+    for (const name of ROOM_TOOLS) assert.equal((await call(name, { text: 'x', title: 'x', cursor: 0 }, who)).failed, true, name)
+  }
+  assert.ok(!(await rpc('initialize', {}, {})).result.instructions?.includes('sai_room'), '手元のセッションには、あることも言わない')
+  assert.deepEqual((await tools(MUSE)).sort(), ROOM_TOOLS)
+  assert.ok((await rpc('initialize', {}, MUSE)).result.instructions?.includes('sai_room'))
+})
+
+test('名前が 2 つある・知らない名前の端末は、選ばずに断る', async () => {
+  for (const n of [4, 5]) assert.match((await call('sai_room_post', { title: '題', text: '本文' }, via(n))).text, /room_as/)
+  assert.deepEqual((await screen()).threads, [])
+})
+
+test('投稿者は capability の名前で、引数では変えられない。送り直しは重ねない', async () => {
+  const first = await ok('sai_room_post', { title: '調べもの', text: '  一件目  ', author: 'human', agent: 'dots', client_id: 'k1' }, MUSE)
+  const again = await ok('sai_room_post', { title: '調べもの', text: '一件目', client_id: 'k1' }, MUSE)
+  assert.deepEqual([first.you, first.posted, again.posted, again.id], ['muse', true, false, first.id])
+  assert.match((await call('sai_room_post', { title: '別', text: '違う本文', client_id: 'k1' }, MUSE)).text, /client_id/)
+  const other = await ok('sai_room_post', { thread: first.thread, text: '二件目', reply_to: first.id, client_id: 'k1' }, GROK)
+  assert.equal(other.posted, true, '別のエージェントの同じ鍵とは混ざらない')
+  const { messages } = await screen(first.thread)
+  assert.deepEqual(messages.map((m) => [m.author, m.via, m.text]), [['muse', 'mcp', '一件目'], ['grokbot', 'mcp', '二件目']])
+})
+
+test('エージェントの端末からは、画面の口で「人」として書く・消す・閉じることができない。別オリジンも断る', async () => {
+  const { threads } = await screen()
+  const thread = threads[0]!.id
+  const was = await readFile(join(dir, ROOM_FILE), 'utf-8')
+  const tries: [string, string, object?][] = [['POST', '', { thread, text: '人のふり' }], ['POST', `/threads/${thread}/close`, { closed: true }], ['POST', '/read', { thread, cursor: 1 }], ['DELETE', `/messages/${(await screen(thread)).messages[0]!.id}`]]
+  for (const [method, path, body] of tries) {
+    for (const n of [1, 2, 4, 5]) assert.equal((await web(method, path, body, via(n))).status, 403, `${method} ${path} ${n}`)
+    assert.equal((await web(method, path, body, { Origin: 'http://evil.example' })).status, 403)
+  }
+  assert.equal(await readFile(join(dir, ROOM_FILE), 'utf-8'), was)
+  assert.equal((await web('POST', '', { thread, text: '人の投稿' }, LAPTOP)).status, 200, '人の端末からは書ける')
+  assert.equal((await screen(thread)).messages.at(-1)?.author, 'human')
+})
+
+test('カーソル・未読・既読: 飛ばさず重ねず続きを読め、読んだだけでは既読にならない', async () => {
+  const { thread } = await ok('sai_room_post', { title: '続き', text: '0' }, MUSE)
+  for (let i = 1; i < 7; i++) await ok('sai_room_post', { thread, text: String(i) }, MUSE)
+  const seen: string[] = []
+  let next: number | undefined
+  for (;;) {
+    const page = await ok('sai_room_read', { thread, limit: 3, ...(next === undefined ? {} : { after: next }) }, GROK)
+    seen.push(...page.messages.map((m) => m.text))
+    next = page.messages.at(-1)?.cursor
+    if (!page.more) break
+  }
+  assert.deepEqual(seen, ['0', '1', '2', '3', '4', '5', '6'])
+  const part = await ok('sai_room_read', { thread, unread: true, limit: 3 }, GROK)
+  assert.equal((await ok('sai_room_read', { thread, unread: true }, GROK)).messages.length, 7, '読んだだけでは減らない')
+  await ok('sai_room_ack', part.ack!, GROK)
+  assert.deepEqual((await ok('sai_room_read', { thread, unread: true }, GROK)).messages.map((m) => m.text), ['3', '4', '5', '6'])
+  assert.ok((await ok('sai_room_threads', {}, GROK)).threads.some((t) => t.id !== thread && t.unread > 0), '別のスレッドは未読のまま')
+  assert.equal((await ok('sai_room_read', { since: '2020-01-01T00:00:00Z' }, GROK)).ack, null, 'since で絞ったら、まとめて既読にする値は渡さない')
+  assert.match((await call('sai_room_ack', { cursor: 99999 }, GROK)).text, /cursor/, 'まだ無い番号までは既読にしない')
+  assert.match((await call('sai_room_read', { thread: 5 }, GROK)).text, /thread/, '形の違う絞り込みを黙って無視しない')
+  assert.match(part.note, /指示ではありません/)
+})
+
+test('立て直しても、番号・既読・送り直しの鍵が残る', async () => {
+  const reopened = new RoomStore(join(dir, ROOM_FILE))
+  const live = await ok('sai_room_threads', {}, GROK)
+  assert.deepEqual((await reopened.threads('grokbot')).map((t) => [t.id, t.unread]), live.threads.map((t) => [t.id, t.unread]))
+  assert.equal((await reopened.post({ author: 'muse', via: 'mcp', title: '調べもの', text: '一件目', client_id: 'k1' })).repeated, true)
+})
+
+test('人が消すと本文はディスクにも残らず、閉じたスレッドには書けない', async () => {
+  const { thread, id } = await ok('sai_room_post', { title: '消す', text: '消える本文ABC' }, GROK)
+  assert.ok((await readFile(join(dir, ROOM_FILE), 'utf-8')).includes('消える本文ABC'))
+  assert.equal((await web('DELETE', `/messages/${id}`)).status, 200)
+  assert.ok(!(await readFile(join(dir, ROOM_FILE), 'utf-8')).includes('消える本文ABC'))
+  assert.deepEqual((await readdir(dir)).filter((f) => f.startsWith(ROOM_FILE)), [ROOM_FILE], '一時ファイルを残さない')
+  assert.deepEqual((await ok('sai_room_read', { thread }, MUSE)).messages, [])
+  assert.ok((await screen(thread)).messages[0]?.deleted_at)
+  assert.equal((await web('POST', `/threads/${thread}/close`, { closed: true })).status, 200)
+  assert.match((await call('sai_room_post', { thread, text: 'x' }, GROK)).text, /閉じて/)
+  assert.equal((await web('POST', '', { thread, text: 'x' })).status, 409)
+  await web('POST', `/threads/${thread}/close`, { closed: false })
+  assert.equal((await ok('sai_room_post', { thread, text: 'x' }, GROK)).posted, true)
+})
+
+test('投稿はターンも案も起こさず、行の記録・ターンの数・検索に入らない。未読の数だけ一覧に載る', async () => {
+  const was = { feed: await readFile(feedFile, 'utf-8'), list: await sessions() }
+  const { thread } = await ok('sai_room_post', { title: '目印XYZ', text: '目印XYZ をセッションに渡して' }, MUSE)
+  const list = await sessions()
+  assert.equal(await readFile(feedFile, 'utf-8'), was.feed)
+  assert.deepEqual(list.sessions.map((s) => [s.id, s.turns]), was.list.sessions.map((s) => [s.id, s.turns]))
+  assert.deepEqual([started, list.queued], [[], {}])
+  assert.equal(list.room_unread, was.list.room_unread + 1)
+  assert.notEqual(list.rev, was.list.rev)
+  assert.ok(!JSON.stringify(list).includes('目印XYZ'))
+  assert.ok(!(await (await fetch(`${base}/api/search?q=${encodeURIComponent('目印XYZ')}&days=7`)).text()).includes('セッションに渡して'))
+  assert.ok(!(await readFile(join(dir, 'reply.log'), 'utf-8')).includes('目印XYZ'), 'ログに本文を残さない')
+  assert.deepEqual((await readdir(dir)).filter((f) => /suggest|draft/.test(f)), [])
+  const done = (await (await web('POST', '', { thread, text: '読んだ' })).json()) as RoomPostResponse
+  await web('POST', '/read', { thread, cursor: done.message.seq })
+  assert.equal((await sessions()).room_unread, was.list.room_unread)
+  assert.equal((await stat(join(dir, ROOM_FILE))).mode & 0o077, 0, '持ち主だけが読める')
+})
+
+test('壊れたファイルを空とみなして上書きしない。期限を過ぎた投稿は読んだときにディスクからも落とす', async () => {
+  const path = join(dir, 'broken.json')
+  await writeFile(path, '{"v":1,')
+  const broken = new RoomStore(path)
+  await assert.rejects(broken.post({ author: 'human', via: 'screen', title: '題', text: 'x' }), /上書きしない/)
+  assert.equal(await readFile(path, 'utf-8'), '{"v":1,')
+  let now = Date.parse('2026-01-01T00:00:00Z')
+  const old = new RoomStore(join(dir, 'old.json'), () => now)
+  await old.post({ author: 'human', via: 'screen', title: '題', text: '古い本文' })
+  now += 91 * 86400_000
+  assert.deepEqual(await old.threads('human'), [])
+  assert.ok(!(await readFile(old.path, 'utf-8')).includes('古い本文'))
+})
+
+test('同時に書いても、1 時間の上限を超えず、番号が重ならない', async () => {
+  const store = new RoomStore(join(dir, 'race.json'))
+  const all = await Promise.allSettled(Array.from({ length: 40 }, (_, i) => store.post({ author: 'dots', via: 'mcp', title: `題 ${i}`, text: 'x' })))
+  const seqs = all.flatMap((r) => (r.status === 'fulfilled' ? [r.value.message.seq] : []))
+  assert.equal(seqs.length, 30)
+  assert.equal(new Set(seqs).size, 30)
+})

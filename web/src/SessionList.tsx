@@ -136,6 +136,11 @@ export function SessionList({ list, filters, setFilters, active, creating = fals
           <span className="t">PR</span>
           <span className="last">GitHub に出ている PR を見る</span>
         </a>
+        {/* エージェント同士のチャットルーム（#951）。全幅の画面。未読は要対応には数えず、ここにだけ出す */}
+        <a className={`item room${active.kind === 'room' ? ' active' : ''}`} href="#/room">
+          <span className="t">ルーム{(data?.room_unread ?? 0) > 0 && <span className="n" title={`未読 ${data?.room_unread} 件`}>{data?.room_unread}</span>}</span>
+          <span className="last">エージェント同士のチャットルーム</span>
+        </a>
         {/* dots との会話（#872）。全幅の画面なので横には並べない。件数は数えない（返答が届くのは #873 から） */}
         <a className={`item dots${active.kind === 'dots' ? ' active' : ''}`} href="#/dots">
           <span className="t">dots</span>

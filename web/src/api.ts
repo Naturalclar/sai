@@ -67,6 +67,7 @@ import type {
 import { fetchByRev, RevCache } from './revCache.ts'
 import { sessionFileUrl } from '../../shared/files.ts'
 import type { DigestFeedbackReason, DigestFeedbackRequest, DigestFeedbackResponse, DigestUsageReason } from '../../shared/digestFeedback.ts'
+import type { RoomPostRequest, RoomPostResponse, RoomResponse } from '../../shared/room.ts'
 import type { DotsPostRequest, DotsPostResponse, DotsResponse } from '../../shared/dots.ts'
 
 export type { Agent, FeedRow, TurnOutputResponse, TurnOutputSection, TurnStepsResponse, SessionSource, SessionSummary, SessionMeta, ManagerDraft, SessionsResponse, Facets, SessionFilters, FeedFilters, Replying, ReplyingMap, QueuedReply, ReplyQueue, ReplyQueueMap, ReplyQueueResponse, Loop, LoopMap, LoopRequest, Wait, WaitMap, CodexConfigFile, CodexConfigHold, AgentActivity, AgentActivityMessage, AgentStopResponse,Approval, ApprovalMap, ApprovalAnswer, TerminalDialog, Profile, PersonaId, SettingsResponse, SettingsRequest, ClaudeAuthCheckResponse, Viewer, SessionPermissionsResponse, SessionProgressResponse, ProgressStep, ProgressNote, SessionDiffResponse, SessionDiffSummaryResponse, GalleryResponse, GalleryItem, SearchResponse, SearchHit, DiffPr, DiffSection, DiffFileStat, PrSummary, PrRepo, PrsResponse, ReviewItem, ReviewSnapshotView, PrDetailResponse, PrBrief, PrBriefResponse, PrExplain, PrExplainResponse, PrComment, PrReviewRequest, PrReviewResponse, PrReviewEvent, AttachmentResponse, UsageResponse, UsageReportResponse, UsageReportRow, UsageSessionRow, UsageTotals, UsageWindow, CodexUsage, ClaudeUsage } from '../../shared/types.ts'
@@ -320,6 +321,15 @@ export const api = {
   usageRefresh: () => sendRaw<UsageResponse>('POST', '/api/usage/refresh'),
   /** 使用量の画面の集計（#602）。SAI が起こした Claude のターンだけ。開いたときと期間を切り替えたときだけ取る */
   usageReport: (days: number) => getJSON<UsageReportResponse>(`/api/usage/report?days=${days}`),
+  /** エージェント同士のチャットルーム（#951）。スレッドの一覧と、`thread` を渡せばその新しい方から `limit` 件 */
+  room: (thread: string | null, limit: number) => getRevJSON<RoomResponse>(`/api/room${thread ? `?thread=${encodeURIComponent(thread)}&limit=${limit}` : ''}`),
+  /** 人としてルームに書く。`thread` が無ければ `title` で新しいスレッド */
+  roomPost: (body: RoomPostRequest) => sendJSON<RoomPostResponse>('POST', '/api/room', body),
+  /** そのスレッドを `cursor` まで読んだことにする（人の分） */
+  roomRead: (thread: string, cursor: number) => sendJSON<{ ok: true }>('POST', '/api/room/read', { thread, cursor }),
+  /** 投稿を消す（本文はディスクからも消える） */
+  roomDelete: (id: string) => sendRaw<{ ok: true }>('DELETE', `/api/room/messages/${encodeURIComponent(id)}`),
+  roomClose: (thread: string, closed: boolean) => sendJSON<{ ok: true }>('POST', `/api/room/threads/${encodeURIComponent(thread)}/close`, { closed }),
   /** dots との会話ログ（#872）。受信箱を読むだけ */
   dots: () => getJSON<DotsResponse>('/api/dots'),
   /** dots への投稿を受信箱に足す（#872。いまは配信しないので「未配信」のまま）。`conversation_id` が無ければ新しい会話 */

@@ -51,12 +51,14 @@ import type { McpAccess } from './access.ts'
 import { handleRpc, protocolVersionOk, textResult } from './protocol.ts'
 import type { McpTool } from './protocol.ts'
 import { appendRecord, parseRecordArgs, recordRow } from './record.ts'
+import { roomTools } from './roomTools.ts'
 import type { McpSendLimiter } from './sendLimit.ts'
+import type { RoomStore } from '../room/room.ts'
 import { splitArgs } from '../reply/runner.ts'
 
 /** 回数の枠は持ち主の `createApp()` が作ったものを足して渡す */
-export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter; reviewSnapshot: ReviewSnapshot }) {
-  const { reviewSnapshot } = ctx
+export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter; reviewSnapshot: ReviewSnapshot; room: RoomStore }) {
+  const { reviewSnapshot, room } = ctx
   const { store, typed, run, queue, agents, progress, codexApp, opencodeApp, settingsStore, suggestionStore, usageStore, seenContext, mcpLimiter, loopNow } = ctx
   const { launch, sessionsWithMeta, rowsNow, settleWaiting, approvalsNow, holdingsOf, startAskRefusal, agentResult, agentInbox, messageCompactOf, readJson, selfUrl } = ctx
 
@@ -453,6 +455,8 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter; 
         return textResult(`${input.session}@${input.agent} に 1 ターン記録しました（SAI のセッション一覧に出ます）`)
       },
     },
+    // チャットルーム（#951）。ログに本文は残さない
+    ...roomTools(room, access, (line) => appendFile(join(store.directory, 'reply.log'), `--- ${new Date().toISOString()} ${mcpFrom(access)} ${line}\n`).catch(() => {})),
   ]
 
   /**

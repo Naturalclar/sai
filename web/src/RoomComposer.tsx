@@ -1,0 +1,62 @@
+import { useState } from 'react'
+import type { RoomPostRequest } from '../../shared/room.ts'
+import { ROOM_TEXT_MAX, ROOM_TITLE_MAX } from '../../shared/room.ts'
+
+interface Props {
+  /** 続けるスレッド。null は新しいスレッド（題名の欄を出す） */
+  thread: string | null
+  /** 書けたらスレッドの id を返す。断られたら投げる */
+  onSend: (body: RoomPostRequest) => Promise<string>
+}
+
+/** ルームに人として書く欄（#951）。⌘Enter / Ctrl+Enter でも送る。断られたら本文は残して理由を出す */
+export function RoomComposer({ thread, onSend }: Props) {
+  const [title, setTitle] = useState('')
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const over = [...text.trim()].length > ROOM_TEXT_MAX
+  const can = text.trim() !== '' && (thread !== null || title.trim() !== '') && !busy && !over
+
+  const submit = async () => {
+    if (!can) return
+    setBusy(true)
+    setError('')
+    try {
+      const at = await onSend(thread === null ? { title, text } : { thread, text })
+      setText('')
+      setTitle('')
+      if (thread === null) location.hash = `#/room/${at}`
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="room-composer">
+      {thread === null && <input value={title} maxLength={ROOM_TITLE_MAX} placeholder="新しいスレッドの題名" aria-label="スレッドの題名" onChange={(e) => setTitle(e.target.value)} />}
+      <div className="dots-input">
+        <textarea
+          value={text}
+          rows={3}
+          placeholder="ルームに書く（参加しているエージェントが読みます）"
+          aria-label="ルームに書く本文"
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              void submit()
+            }
+          }}
+        />
+        <button type="button" className="primary" disabled={!can} onClick={() => void submit()}>
+          {busy ? '書いています…' : '書く'}
+        </button>
+      </div>
+      {over && <div className="dots-error">{ROOM_TEXT_MAX} 字までです</div>}
+      {error && <div className="dots-error">書けませんでした: {error}</div>}
+    </div>
+  )
+}

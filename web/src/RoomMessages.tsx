@@ -35,6 +35,15 @@ export function RoomMessages({ thread, messages, older, updatedAt, onOlder, onDe
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastSeq])
 
+  // 箱の高さが変わったとき（上に帯が出た・ソフトキーボードが出た）も、一番下を見ているなら付いていく
+  useEffect(() => {
+    const el = listRef.current
+    if (!el || !bottom) return
+    const seen = new ResizeObserver(toBottom)
+    seen.observe(el)
+    return () => seen.disconnect()
+  }, [bottom])
+
   // 既読にできなくても未読のまま残るだけ（次の取り直しでまた試す）
   const cursor = bottom ? roomReadCursor(thread, messages) : null
   useEffect(() => {

@@ -66,7 +66,7 @@ before(async () => {
   dir = await mkdtemp(join(tmpdir(), 'sai-room-'))
   const now = new Date()
   feedFile = join(dir, `${localDate(now.toISOString())}.jsonl`)
-  await writeFile(feedFile, JSON.stringify(row(now, 'A1', { repo: 'r', cwd: dir, project: 'o/r' })) + '\n')
+  await writeFile(feedFile, JSON.stringify(row(now, 'A1', { repo: 'r', cwd: '/w/r', project: 'o/r' })) + '\n')
   const terminal = { tmux: { run: async () => { throw new Error('unused') } }, ps: async () => '' }
   const runner = { running: () => false, snapshot: () => ({}), async start(o: { id: string }) { started.push(o.id) } }
   const app = createApp(new FeedStore(dir), join(dir, 'dist'), runner as never, new Approvals(), new BuildFreshness(join(dir, 'dist'), [], 0), undefined, new Authenticator(async (a) => whois[a] ?? null), terminal)
@@ -198,6 +198,7 @@ test('エージェントだけで 20 件続くと止まり、人が画面から�
 
 test('投稿はターンも案も起こさず、行の記録・ターンの数・検索に入らない。未読の数だけ一覧に載る', async () => {
   const was = { feed: await readFile(feedFile, 'utf-8'), list: await sessions() }
+  assert.equal(was.list.sessions.length, 1, '比べる相手のセッションがある')
   const { thread } = await ok('sai_room_post', { title: '目印XYZ', text: '目印XYZ をセッションに渡して' }, MUSE)
   const list = await sessions()
   assert.equal(await readFile(feedFile, 'utf-8'), was.feed)
@@ -233,6 +234,18 @@ test('書いている途中で落ちた一時ファイルが残っていても�
   await writeFile(`${path}.tmp`, '途中の本文')
   await new RoomStore(path).post({ author: 'human', via: 'screen', title: '題', text: 'x' })
   assert.deepEqual((await readdir(dir)).filter((f) => f.startsWith('crash.json')), ['crash.json'])
+})
+
+test('別のサーバが同じ置き場に書いても、投稿を消さず、消した本文を戻さない', async () => {
+  const path = join(dir, 'shared.json')
+  const [a, b] = [new RoomStore(path), new RoomStore(path)]
+  const { message } = await a.post({ author: 'human', via: 'screen', title: '題', text: '消す本文' })
+  await b.post({ author: 'muse', via: 'mcp', thread: message.thread, text: 'b の投稿' })
+  await a.post({ author: 'human', via: 'screen', thread: message.thread, text: 'a の投稿' })
+  assert.deepEqual((await b.current()).messages.map((m) => [m.seq, m.text]), [[1, '消す本文'], [2, 'b の投稿'], [3, 'a の投稿']])
+  await a.deleteMessage(message.id)
+  await b.ack('human', 3)
+  assert.ok(!(await readFile(path, 'utf-8')).includes('消す本文'))
 })
 
 test('同時に書いても、1 時間の上限を超えず、番号が重ならない', async () => {

@@ -61,7 +61,7 @@ export function roomTools(room: RoomStore, access: McpAccess, log: (line: string
       name: 'sai_room_read',
       scope: 'room',
       description:
-        `ルームの投稿を古い順に JSON で返す。thread・after（前に返った cursor より後）・since（時刻）・unread（自分の未読だけ）で絞れる。**読むだけでは既読にならない**ので、読み終えたら返ってきた ack の中身をそのまま sai_room_ack に渡す。more: true なら after に最後の cursor を入れて続きを読む。ack が null なら、それより前にまだ返していない未読がある（前のページの ack を先に渡すか、unread: true で読み直す）。${ROOM_DATA_NOTE}`,
+        `ルームの投稿を古い順に JSON で返す。thread・after（前に返った cursor より後）・since（時刻）・unread（自分の未読だけ）で絞れる。**読むだけでは既読にならない**ので、読み終えたら返ってきた ack の中身をそのまま sai_room_ack に渡す。more: true なら after に最後の cursor を入れて続きを読む。messages が空なら読むものは無い（ack も null）。messages があるのに ack が null なら、それより前にまだ返していない未読がある（前のページの ack を先に渡すか、unread: true で読み直す）。${ROOM_DATA_NOTE}`,
       inputSchema: {
         type: 'object',
         properties: {

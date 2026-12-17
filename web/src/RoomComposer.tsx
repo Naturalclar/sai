@@ -7,14 +7,18 @@ interface Props {
   thread: string | null
   /** 書けたらスレッドの id を返す。断られたら投げる */
   onSend: (body: RoomPostRequest) => Promise<string>
-  /** 打ちかけの置き場（スレッドの id → 本文）。別のスレッドを見て戻っても消えないように、画面が開いている間だけ持つ */
+  /** 打ちかけの置き場（スレッドの id → 本文。新しいスレッドの題名は `title`）。別のスレッドを見て戻っても消えないように、画面が開いている間だけ持つ */
   drafts: Map<string, string>
 }
 
 /** ルームに人として書く欄（#951）。⌘Enter / Ctrl+Enter でも送る。断られたら本文は残して理由を出す */
 export function RoomComposer({ thread, onSend, drafts }: Props) {
   const draftKey = thread ?? ''
-  const [title, setTitle] = useState('')
+  const [title, setTitleState] = useState(() => drafts.get('title') ?? '')
+  const setTitle = (v: string) => {
+    drafts.set('title', v)
+    setTitleState(v)
+  }
   const [text, setTextState] = useState(() => drafts.get(draftKey) ?? '')
   const setText = (v: string) => {
     drafts.set(draftKey, v)
@@ -38,13 +42,19 @@ export function RoomComposer({ thread, onSend, drafts }: Props) {
     if (!can) return
     setBusy(true)
     setError('')
+    // 送っている分は置き場から外す（行き来して戻ったときに、もう一度送れてしまわないように）。送っている間に打ち直すとまた入る
+    const keys = thread === null ? [draftKey, 'title'] : [draftKey]
+    for (const k of keys) drafts.delete(k)
     try {
       const at = await onSend(thread === null ? { title, text } : { thread, text })
       // 送っている間に打ち足した・直した分は残す
-      if ((drafts.get(draftKey) ?? '') === text) setText('')
-      setTitle('')
+      if (!drafts.has(draftKey)) setTextState('')
+      if (!drafts.has('title')) setTitleState('')
       if (thread === null && here.current) location.hash = `#/room/${at}`
     } catch (err) {
+      // 断られた分は打ちかけに戻す
+      if (!drafts.has(draftKey)) drafts.set(draftKey, text)
+      if (thread === null && !drafts.has('title')) drafts.set('title', title)
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)

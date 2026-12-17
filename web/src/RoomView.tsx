@@ -22,7 +22,7 @@ export function RoomView({ thread, onStatus, onOpenSidebar }: { thread: string |
   const limit = grown.thread === thread ? grown.limit : PAGE
   const { data, error, updatedAt } = usePolling(() => api.room(thread, limit), [thread, limit, nonce], { resetKey: `room:${thread ?? ''}` })
   useEffect(() => onStatus(updatedAt, error), [updatedAt, error, onStatus])
-  const [failed, setFailed] = useState('')
+  const [failed, setFailed] = useState<{ thread: string | null; text: string } | null>(null)
   const [drafts] = useState(() => new Map<string, string>())
 
   const threads = data?.threads ?? []
@@ -31,11 +31,11 @@ export function RoomView({ thread, onStatus, onOpenSidebar }: { thread: string |
   const refresh = () => setNonce((n) => n + 1)
 
   const act = async (run: () => Promise<unknown>) => {
-    setFailed('')
+    setFailed(null)
     try {
       await run()
     } catch (err) {
-      setFailed(err instanceof Error ? err.message : String(err))
+      setFailed({ thread, text: err instanceof Error ? err.message : String(err) })
     }
     refresh()
   }
@@ -67,7 +67,10 @@ export function RoomView({ thread, onStatus, onOpenSidebar }: { thread: string |
               <RoomComposer key="room-new" thread={null} onSend={send} drafts={drafts} />
             </>
           ) : !current ? (
-            <div className="empty">{data ? 'このスレッドはありません（消したか、保持の期限を過ぎました）' : '読み込み中…'}</div>
+            <div className="empty">
+              {data ? 'このスレッドはありません（消したか、保持の期限を過ぎました）' : '読み込み中…'}
+              <div><a href="#/room">スレッドの一覧へ</a></div>
+            </div>
           ) : (
             <>
               <div className="room-head">
@@ -75,7 +78,7 @@ export function RoomView({ thread, onStatus, onOpenSidebar }: { thread: string |
                 <h2>{current.title}</h2>
                 <RoomThreadActions key={`act:${current.id}`} closed={current.closed_at !== undefined} onClose={(closed) => act(() => api.roomClose(current.id, closed))} onDelete={() => act(() => api.roomDeleteThread(current.id))} />
               </div>
-              {failed && <div className="dots-error">できませんでした: {failed}</div>}
+              {failed?.thread === thread && <div className="dots-error">できませんでした: {failed.text}</div>}
               <RoomMessages
                 key={`log:${current.id}`}
                 thread={current}

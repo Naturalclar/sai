@@ -2,14 +2,26 @@
 //
 // - **書くのは SAI のサーバだけ**。一時ファイルから rename で丸ごと置き換える（人が消した本文をディスクに残さないため、追記にしない）
 // - 読めない・形の違うファイルは空とみなさず、投げて止める（空から始めると、次の投稿で全部消える）
+// - 読み書きの前にファイルの署名を見て、自分が書いたものと違えば読み直す（別のサーバが同じ置き場に書いた投稿を消さない・消した本文を戻さない）
 // - 変更は 1 本ずつ流す。書けてからメモリを差し替えるので、失敗した投稿は無かったことになる
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { advanceRoomRead, emptyRoom, isRoomUnread, parseRoom, pruneRoom, roomAck, roomAgentRefusal, roomTextRefusal, roomThreads, roomTitle } from '../../shared/room.ts'
 import type { RoomAuthor, RoomMessage, RoomState, RoomThreadSummary, RoomVia } from '../../shared/room.ts'
 
 export const ROOM_FILE = 'room.json'
+/** ファイルの署名。rename で置き換えるので、書くたびに inode も変わる。無ければ空 */
+async function signature(path: string): Promise<string> {
+  try {
+    const s = await stat(path)
+    return `${s.ino}:${s.mtimeMs}:${s.size}`
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return ''
+    throw err
+  }
+}
+
 const CLIENT_ID = /^[A-Za-z0-9._:-]{1,128}$/
 
 /** 断る理由（呼ぶ側の間違い・上限）。`status` は画面の口が返す HTTP の番号 */
@@ -47,7 +59,9 @@ export class RoomStore {
   readonly path: string
   private readonly now: () => number
   private state: RoomState | null = null
-  private loading: Promise<RoomState> | null = null
+  /** `state` を読んだ・書いたときのファイルの署名 */
+  private signed = ''
+  private loading: Promise<{ state: RoomState; sign: string }> | null = null
   private writing: Promise<unknown> = Promise.resolve()
   /** 変わるたびに増える。起動の時刻を足して、立て直しの前の版と重ならないようにする */
   private version = 0
@@ -59,13 +73,15 @@ export class RoomStore {
   }
 
   private async load(): Promise<RoomState> {
-    if (this.state) return this.state
+    if (this.state && this.signed === (await signature(this.path))) return this.state
     this.loading ??= (async () => {
+      // 署名は中身と同じ読みの中で、先に取る。読んでいる間に変わっていたら、次に食い違って読み直す
+      const sign = await signature(this.path)
       let raw: string
       try {
         raw = await readFile(this.path, 'utf-8')
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return emptyRoom()
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { state: emptyRoom(), sign }
         throw err
       }
       let parsed: unknown
@@ -76,12 +92,15 @@ export class RoomStore {
       }
       const state = parseRoom(parsed)
       if (!state) throw new Error(`${ROOM_FILE} が読めません（壊れているか、知らない形）。上書きしないように止めています`)
-      return state
+      return { state, sign }
     })().finally(() => {
       this.loading = null
     })
-    this.state ??= await this.loading
-    return this.state
+    const { state, sign } = await this.loading
+    this.state = state
+    this.signed = sign
+    this.version++
+    return state
   }
 
   /** 変更を 1 本ずつ流す。`change` が同じ state を返したら書かない */
@@ -93,14 +112,17 @@ export class RoomStore {
         await mkdir(dirname(this.path), { recursive: true })
         // 名前を固定する。書いている途中で落ちて残っても次の書き込みが上書きするので、あとで消した本文がそこに残らない
         const tmp = `${this.path}.tmp`
+        let sign: string
         try {
           await writeFile(tmp, JSON.stringify(state) + '\n', { encoding: 'utf-8', mode: 0o600 })
+          sign = await signature(tmp)
           await rename(tmp, this.path)
         } catch (err) {
           await rm(tmp, { force: true }).catch(() => {})
           throw err
         }
         this.state = state
+        this.signed = sign
         this.version++
       }
       return result

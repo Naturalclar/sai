@@ -126,9 +126,6 @@ import type { WaitingSettleSource } from './reply/waitingSettle.ts'
 import type { CodexDialogSource, DialogTarget } from './reply/codexDialogs.ts'
 import { DEFAULT_DIGEST_MODEL, DIGEST_FILE, DigestStore, createDigester, isTimeout, summarizeLimits, summarizerFactory } from './digest/digest.ts'
 import { FEEDBACK_FILE, FeedbackStore } from './digest/feedback.ts'
-import { createDotsRoutes, DOTS_PATH } from './dots/dotsRoutes.ts'
-import { DOTS_INBOX_FILE, DotsInbox } from './dots/inbox.ts'
-import { DOTS_DROP_INTERVAL_MS, DotsDrop } from './dots/drop.ts'
 import { ROOM_FILE, RoomStore } from './room/room.ts'
 import { createRoomRoutes, isRoomPath } from './room/roomRoutes.ts'
 import { DIGEST_NOTE_MAX, isDigestFeedbackReason, isDigestUsageReason } from '../shared/digestFeedback.ts'
@@ -617,8 +614,6 @@ export interface TerminalDeps {
   thumbs?: ThumbMaker
   /** 添付の原本の掃除（#792）。渡したときだけ回す（本物を組むのは `main.ts`。テストの既定は回さない） */
   attachmentSweep?: SweepOptions & { intervalMs?: number }
-  /** dots で直接話した会話を取り込む置き場（#878。`$TMPDIR/sai-dots`）。渡したときだけ見る（本物を組むのは `main.ts`。テストの既定は見ない） */
-  dotsDrop?: { dir: string; intervalMs?: number }
   /**
    * PR の要約（#790）のために、一言とは別の口を組む関数（設定の `pr_summary_provider` を選んだときだけ呼ぶ）。
    * 既定は一言と同じ作り方（`summarizerFactory()`。送り先と鍵は環境変数）。テストは偽物を渡す
@@ -1399,11 +1394,6 @@ export function createApp(
   const digestReady = (digester ? Promise.resolve() : settingsStore.get().then((s) => digest.configure(s))).then(() => digest.store.load())
   // 一言への「これは変」（#346）。溜めるだけで、読むのは人と手で走らせる物差しのスクリプト
   const feedback = new FeedbackStore(join(store.directory, FEEDBACK_FILE))
-  // dots との会話の受信箱（#872）。書くのはこのサーバだけ。外には出さない（配信は受信箱のアダプター #873）
-  const dotsInbox = new DotsInbox(join(store.directory, DOTS_INBOX_FILE))
-  // dots で直接話した会話の取り込み（#878）。dots が `$TMPDIR/sai-dots/` に置いたファイルを数秒ごとに受信箱へ（外には出さない）
-  const dotsDrop = terminal.dotsDrop ? new DotsDrop(terminal.dotsDrop.dir, dotsInbox) : null
-  dotsDrop?.start(terminal.dotsDrop?.intervalMs ?? DOTS_DROP_INTERVAL_MS)
   // エージェント同士のチャットルーム（#951）。書くのはこのサーバだけ。セッションには流さない・外には出さない
   const room = new RoomStore(join(store.directory, ROOM_FILE))
 
@@ -3860,9 +3850,6 @@ export function createApp(
   // ---- 新しいセッションの案（#892 の段階 1）: 中身は `server/reply/startRoutes.ts`。置くだけで、作って始めるのは人が押したときの今の道
   const { agentStart, startDraftAction } = createStartRoutes({ ...ctx, startDrafts, worktreeAddable: addWorktreeTo !== null })
 
-  // ---- dots との会話ログ（#872）: 中身は `server/dots/dotsRoutes.ts`。受信箱に足して読むだけ
-  const { getDots, postDots } = createDotsRoutes({ json, error, readJson, isCrossOrigin, dotsInbox })
-
   // ---- エージェント同士のチャットルーム（#951）の画面の口: 中身は `server/room/roomRoutes.ts`。MCP の口は `server/mcp/roomTools.ts`
   const { roomHttp } = createRoomRoutes({ json, error, readJson, isCrossOrigin, jsonByRev, room })
 
@@ -4511,7 +4498,6 @@ export function createApp(
     if (queueTimer) clearInterval(queueTimer)
     sweeper?.stop()
     codexDaemon?.stop()
-    dotsDrop?.stop()
   }
 
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -4570,8 +4556,6 @@ export function createApp(
     const isAuthCheck = path === CLAUDE_AUTH_CHECK_PATH
     const isAuthLogin = path === CLAUDE_LOGIN_PATH
     const isDigestFeedback = path === DIGEST_FEEDBACK_PATH
-    // dots との会話ログ（#872）。読むのは GET、人の投稿は POST（同一オリジンのみ）
-    const isDots = path === DOTS_PATH
     const isNewSession = path === NEW_SESSION_PATH
     const isWorkspaces = path === WORKSPACES_PATH
     // GitHub へのレビューの投稿（#526）。SAI が GitHub に書く唯一の口
@@ -4603,7 +4587,7 @@ export function createApp(
     // 「設定は PUT」「預かった返信の再開は POST、取り消しは DELETE」「成果の確認済み（#903）は PUT」だけ。それ以外は GET / HEAD のみ
     const writable =
       (method === 'POST' &&
-        (isNewSession || isWorkspaces || isAuthCheck || isAuthLogin || isReply || isReview || isFork || isPrReview || isPrBrief || isPrExplain || isAsk || isAnswer || isAttachUpload || isQueue || isDigestFeedback || isDots || isSuggestion || isStartDraft || path === USAGE_REFRESH_PATH || path === AGENT_SEND_PATH || path === AGENT_LOOP_PATH || path === AGENT_WAIT_FOR_PATH || path === AGENT_START_PATH || isAgentStop || isInterrupt || isCodexConfig || loopSuffix !== undefined || waitSuffix !== undefined)) ||
+        (isNewSession || isWorkspaces || isAuthCheck || isAuthLogin || isReply || isReview || isFork || isPrReview || isPrBrief || isPrExplain || isAsk || isAnswer || isAttachUpload || isQueue || isDigestFeedback || isSuggestion || isStartDraft || path === USAGE_REFRESH_PATH || path === AGENT_SEND_PATH || path === AGENT_LOOP_PATH || path === AGENT_WAIT_FOR_PATH || path === AGENT_START_PATH || isAgentStop || isInterrupt || isCodexConfig || loopSuffix !== undefined || waitSuffix !== undefined)) ||
       (method === 'DELETE' && (isQueue || isHistoryIcon || loopSuffix === '/loop')) ||
       (method === 'PUT' && (isMeta || isRead || isProfile || isSettings || isAgentCheck)) ||
       ((method === 'PUT' || method === 'DELETE') && (isIcon || isProfileIcon))
@@ -5014,7 +4998,6 @@ export function createApp(
         if (method !== 'POST') return error(res, 405, 'method not allowed')
         return await postDigestFeedback(req, res)
       }
-      if (isDots) return method === 'POST' ? await postDots(req, res) : await getDots(res)
       if (isAuthLogin) {
         if (method !== 'GET' && method !== 'POST') return error(res, 405, 'method not allowed')
         if (isCrossOrigin(req)) return error(res, 403, 'cross-origin request rejected')

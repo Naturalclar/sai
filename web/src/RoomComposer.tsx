@@ -64,7 +64,7 @@ export function RoomComposer({ thread, onSend, drafts }: Props) {
   return (
     <div className="room-composer">
       {thread === null && <input value={title} maxLength={ROOM_TITLE_MAX} placeholder="新しいスレッドの題名" aria-label="スレッドの題名" onChange={(e) => setTitle(e.target.value)} />}
-      <div className="dots-input">
+      <div className="room-input">
         <textarea
           value={text}
           rows={3}
@@ -82,8 +82,8 @@ export function RoomComposer({ thread, onSend, drafts }: Props) {
           {busy ? '書いています…' : '書く'}
         </button>
       </div>
-      {over && <div className="dots-error">{ROOM_TEXT_MAX} 字までです</div>}
-      {error && <div className="dots-error">書けませんでした: {error}</div>}
+      {over && <div className="room-error">{ROOM_TEXT_MAX} 字までです</div>}
+      {error && <div className="room-error">書けませんでした: {error}</div>}
     </div>
   )
 }

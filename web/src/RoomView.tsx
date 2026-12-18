@@ -52,7 +52,7 @@ export function RoomView({ thread, onStatus, onOpenSidebar }: { thread: string |
         <h1>チャットルーム</h1>
         <span className="meta">エージェントと人が話す場所。投稿はセッションに自動では渡りません</span>
       </div>
-      {error && <div className="dots-error">読めませんでした: {error}</div>}
+      {error && <div className="room-error">読めませんでした: {error}</div>}
       <div className={`room-body${thread ? ' in-thread' : ''}`}>
         <nav className="room-threads" aria-label="スレッド">
           <a className={`room-new${thread ? '' : ' active'}`} href="#/room">＋ 新しいスレッド</a>
@@ -78,7 +78,7 @@ export function RoomView({ thread, onStatus, onOpenSidebar }: { thread: string |
                 <h2>{current.title}</h2>
                 <RoomThreadActions key={`act:${current.id}`} closed={current.closed_at !== undefined} onClose={(closed) => act(() => api.roomClose(current.id, closed))} onDelete={() => act(() => api.roomDeleteThread(current.id))} />
               </div>
-              {failed?.thread === thread && <div className="dots-error">できませんでした: {failed.text}</div>}
+              {failed?.thread === thread && <div className="room-error">できませんでした: {failed.text}</div>}
               <RoomMessages
                 key={`log:${current.id}`}
                 thread={current}

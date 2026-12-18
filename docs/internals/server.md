@@ -6,7 +6,7 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 
 - `server/` は node:http 直書きで依存ゼロ。
 - `main.ts` は引数処理と bind 先チェックだけ。ルーティングは `createApp(store, distDir)` にあり、テストはこれを直接叩く。
-- **区分を外に出すときの形**（#807）: `createApp()` の中の区分は `server/<部品>/<区分>Routes.ts` の `create…(ctx)` に出す（いまはセッション同士のメッセージの `server/reply/agentRoutes.ts`、ループの `server/reply/loopRoutes.ts`、待ちの `server/reply/waitRoutes.ts`、tailnet から MCP で呼ぶ口の `server/mcp/mcpRoutes.ts`、dots との会話ログの `server/dots/dotsRoutes.ts`）。`ctx` は `server/appContext.ts` の `AppContext`（`createApp()` が作った店・状態・関数への参照の入れ物）。`createApp()` はこれを 1 つ組んで各区分に渡し、区分が返した関数を別の区分が使うときは足して渡す（待ちは `{ ...ctx, loopRefusal }`。断る線がループと同じ）。
+- **区分を外に出すときの形**（#807）: `createApp()` の中の区分は `server/<部品>/<区分>Routes.ts` の `create…(ctx)` に出す（いまはセッション同士のメッセージの `server/reply/agentRoutes.ts`、ループの `server/reply/loopRoutes.ts`、待ちの `server/reply/waitRoutes.ts`、tailnet から MCP で呼ぶ口の `server/mcp/mcpRoutes.ts`）。`ctx` は `server/appContext.ts` の `AppContext`（`createApp()` が作った店・状態・関数への参照の入れ物）。`createApp()` はこれを 1 つ組んで各区分に渡し、区分が返した関数を別の区分が使うときは足して渡す（待ちは `{ ...ctx, loopRefusal }`。断る線がループと同じ）。
   - 状態（`launching`・`run`・`typed`・`queue` など）の持ち主は `createApp()` のままで、写しを作らない。
   - `create…(ctx)` は関数を作って返すだけ。時計を立てる・ファイルを読むなどは `createApp()` が今までの位置で呼ぶ（初期化の順番を変えない）。起動時にファイルを読む `McpSendLimiter` も `createApp()` が今までの位置で作って渡す。
   - 区分のファイルと `appContext.ts` は `app.ts` を import しない（循環を作らない）。区分のファイル同士で使う型（`LaunchOptions`・`Launched`）と定数（`QUEUE_DAYS`・`MAX_REPLY_BYTES`・`HOLDING_PR_STALE_MS`・`AGENT_POLL_MS`）は `appContext.ts` に置く。
@@ -197,32 +197,3 @@ C-c / SIGTERM では必ず終わる（#296。`main.ts` の `shutdown()`）。
 - **前からある軽い版は起動時に消す**（`cleanStored()`）: 印（`THUMB_STRIPPED_MARK`。名前は `imageMetadata.ts` の `METADATA_STRIP_VERSION` から `.metadata-stripped-<版>`）が無ければ `<ハッシュ>(-長辺).jpg|png` を全部消して印を置く（派生なので消してよい。解析して書き直さない＝壊す心配が無い）。印があっても、作りかけ（`.src` = 元の画像そのもの・`.tmp.*`。前の SAI が途中で落ちたもの）は毎回消す（`sips` の締切より新しいものは、同じ置き場を使う別の SAI が作っている最中かもしれないので残す）。消せない軽い版が残っても印は置く（読むときに落とすので配るものは清い）。最初の `thumb()` はこれを待つ。**置いてある軽い版を読むときにも落とす**（落ちたら tmp + rename で置き直す）ので、古い SAI が同じ置き場に書いた軽い版が残っていても配るものは清い。軽い版の URL は `?thumb=<THUMB_VERSION>`（`shared/images.ts`。#791 で `1` → `2`）、ETag の頭は `t3-`（上げないとブラウザの持っている古い軽い版が 304 で使われ続け、添付の軽い版は `immutable` で 1 年残る）。
 - **添付の原本・アイコン**も同じ関数を通す: `reply/attachments.ts` の `put()`（tmp + rename。名前のハッシュは落とした後の中身から）、`meta/icons.ts` の `put()`、`meta/iconHistory.ts` の `write()`（履歴は消しても残るので。画面は加工後の PNG を送るので中身は無いが、口は何でも受ける）。前からあるものは一度だけ落とす: 添付の画像は `AttachmentStore`、アイコンは `IconStore` が作られたとき（どちらも置き場に同じ名前の印。名前は変えない＝本文の行が指しているパス・ID から引く名前はそのまま。読む前と置く直前の `stat` が違えば置かない＝古い SAI が書いている最中の原本を途中のまま置き直さない。落とせないものが残っても印は置く）、アイコンの履歴は最初の `list()` / `add()`（鍵が中身のハッシュなので新しい鍵に置き直して古いファイルを消し、使った時刻も移す。`icon-history.json` の `stripped` に版を覚える。残すと、同じ絵を選び直したときに 2 つ目ができて GPS 入りの方が残る）。`AttachmentStore` は印があっても、残骸の tmp（`ATTACHMENT_WORK_RE`。`ATTACHMENT_WORK_STALE_MS` = 10 分より古いもの）を毎回消す。添付を配る口は、元のまま配るとき（しきい値未満・ライトボックス・ダウンロード）も落としてから配り、`immutable` ではなく `no-cache` + `ETag` にした（前からある原本の中身が変わるので、ブラウザが前に持った GPS 入りを使わせない。軽い版は URL に版が付くので `immutable` のまま）。`ETag` は `"a<METADATA_STRIP_VERSION>-<名前の 16 桁>"`（名前が元の中身のハッシュで、落とし方の版が決まれば配るものも決まる。`If-None-Match` が合えば読まずに 304）。cwd の画像を枠に出す `sendImage` も、軽い版を作らず元のまま配るとき（しきい値未満・縮めても小さくならない）は落としてから配る（`t3-` の ETag は「落としたもの」の印なので合わせる。ライトボックスとダウンロードは元のまま）。**形が読めず諦めたときは `StripResult.unreadable` が付き、呼び手はこれを見る**: 添付・アイコン・履歴の置く口は `UNREADABLE_IMAGE_REASON` で断り、添付・アイコン・履歴を配る口は 415、軽い版は `sips` の出力が読めなければ作れなかった扱い・置いてあるものが読めなければ消して作り直す（落とせたか分からないものを「清い」として置かない・配らない。cwd の画像だけは元のまま＝ライトボックスが元のままなので隠せない）。`sendImage` の `t3-` は `thumb=` が付いていれば大きさに関わらず付ける（しきい値未満でも落とすので。元の ETag のままだと前に持った GPS 入りが 304 で残る）。`session-icons/` の残骸の tmp も起動時に 10 分より古いものを消す。向きだけの APP1 / `eXIf`（自分で置いたもの）は落として置き直さない（2 回目に通しても「変わった」にならず、置き場を毎回書き直さない）。
 
-## dots との会話の受信箱（dots/inbox.ts。#872）
-
-- 置き場は `~/.agent-feed/dots-inbox.jsonl`（`DOTS_INBOX_FILE`）。`DotsInbox` が 1 行ずつ足すだけで、書き直さない。書き込みは Promise の鎖で 1 本ずつ流す（同時の POST で行が混ざらない）。ファイルは `0600` で作る。名前が日付の形ではないので `feedFiles()` に拾われない（行の記録とは混ぜない）
-- 行の形と組み立ては `shared/dots.ts`（画面と共用）。`parseDotsLine()` が読めない行・知らない形を落とし、余計なフィールドは持ち込まない。人の投稿は `request_id`、dots の返答は `reply_to` が無ければ落とす
-- `dotsConversations()` が会話に組む: 投稿を時刻の順に会話へ入れ、返答を `reply_to` で投稿に付ける（**同じ会話の投稿にだけ**付ける。付く先が無ければ `orphans`）。状態は状態の行を時刻の順に `canMoveDots()` で当て、進めない遷移は捨てる（行が無ければ `queued`。`done` / `failed` は終わり、`unknown` からは分かった先へ）。同じ `id` の行は先のものだけ
-- 口は `server/dots/dotsRoutes.ts` の `createDotsRoutes()`（`GET` / `POST /api/dots`。POST は `isCrossOrigin()` で断る）。会話の id はサーバが作る UUID の形だけ受け、無い会話は `404`
-- いまは `post()` しか口から呼ばない。`reply()` と `setState()` はアダプター（#873）のためのもので、いまはテストが作り物の返答・状態を書くのに使う。**この部品から外には何も出さない**
-
-
-## 受信箱のアダプター（dots/adapter.ts。#873）
-
-SAI のサーバとは別のプロセスで動かす MCP サーバ（Streamable HTTP。JSON で答え、SSE は持たない）。**本物を組む入口はまだ無い**（`createDotsAdapter()` を作るのはテストだけ。プロセスとして立てて ChatGPT につなぐのは #874）。
-
-- **読み書きするもの**: 受信箱（`DotsInbox`）と自分の覚え（`AdapterState`。`dots-adapter.json`、`0600`、一時ファイルから rename）だけ。SAI の `/mcp`・`/api` は呼ばない
-- **口**: `POST /mcp`（Bearer のトークンを `verifyToken` に渡す。無い・違えば 401 と `WWW-Authenticate: Bearer resource_metadata=…`。`Origin` 付きは 403。batch は 400）と `GET /.well-known/oauth-protected-resource`（`resource`・`authorization_servers` を出すだけ。認可サーバはここに無い）
-- **ツール**: `inbox_read(conversation_id)` は会話を時系列で返し、受付済みの依頼を返答待ちにする。`inbox_reply(request_id, text)` は依頼ごとに 1 件（同じ中身の 2 回目は `duplicate: true` で同じ id、違う中身は断る）。返答を書いたら、未配信・結果不明なら受付済みを挟んで完了にする。返答の書き込みと配信の 1 周は `serial()` で 1 本ずつ流す
-- **イベント**: `message.created` だけ（`arguments.conversation_id` で絞る）。`events/subscribe` は鍵（`whsec_`）・callback（`resolveCallback()`）を確かめ、challenge（`{"type":"verification","challenge"}`。2xx で同じ値が JSON の `challenge` か本文で返る）を通してから残す。失敗は `-32015`。id は `subscriptionId()`（持ち主・イベント・会話・送り先のハッシュ）なので何度作っても同じで、呼び直しで期限（24 時間）が延びる。鍵が替わったら前の鍵も `SECRET_GRACE_MS`（24 時間）は一緒に署名する。購読したときにあった投稿（`before`）は配らない。`events/unsubscribe` は何度呼んでも `{}`（ほかの持ち主の購読は消さない）
-- **配信**（`tick()`。時計の 1 回ぶん。立てるのは #874 の入口）: 期限切れの購読と、`isActive(subject)` が false の購読は消す。購読を消すとき（期限切れ・失効・410・解除）は、その購読で配るはずだった未配信の依頼を、残った購読のどれも配らない（どれの `before` にも入っている）なら失敗にする（`dropSubscription()`。未配信のまま止まったものを残さない）。解除も周と同じ `serial()` で流す。名前が一時的に引けない（`LOOKUP_FAILED`）ときは届かなかったのと同じに送り直す（private を指すようになったときは送らずに失敗）。購読した会話の人の投稿（`sai-human`。dots の返答は依頼に付くので対象にならない＝往復しない）を、`eventId` = 投稿の id で送る。2xx で受付済み。届かない・見切った・ほかの状態は `RETRY_BASE_MS` から 2 倍ずつあけて同じ `eventId` で送り直し（時刻と署名は作り直す）、`MAX_ATTEMPTS`（5 回）で失敗。410 は購読を消して失敗（同じ周の残りの投稿もその callback へは送らない）、413 は再送せず失敗（その投稿をほかの購読が届けた・まだ配れるなら失敗にしない）。1 つの会話で 1 日 `MAX_EVENTS_PER_CONVERSATION_PER_DAY`（50 件）を超えたら失敗。受付済み・返答待ちのまま `REPLY_DEADLINE_MS`（30 分）を過ぎたら結果不明。配信の記録は、購読が無いか依頼が完了・失敗のものだけ 30 日で捨てる（返答の無い依頼の記録を捨てると、配っていないように見えて配り直す）。`AdapterState.load()` は同時に呼ばれても読み込みは 1 回で、読み終えるまで待たせる
-- **本文が大きいとき**: 1 件が 256 KiB（`WEBHOOK_MAX_BYTES`）に収まるところまで本文を切り詰めて `truncated: true` を付ける（`eventBody()`。言語モデルで要約はしない）。全文は `inbox_read` で読む
-- **送る口**（`dots/webhook.ts`）: 署名は Standard Webhooks（`webhook-id`・`webhook-timestamp`・`webhook-signature: v1,<base64>`。鍵が 2 つなら空白で並べる）。送り先は https で、名前を引いた先が**全部** public なアドレスのときだけ（`isPrivateAddress()`。IPv4 を埋めた IPv6・NAT64・6to4 も private 扱い）。本物の口 `httpsTransport` は検査したアドレスに固定して繋ぐ（`pinnedLookup()`。引き直さない。Node 22 は `{ all: true }` で呼ぶので配列でも返す）・10 秒で見切る・リダイレクトを追わない。テストは `Transport` と `Lookup` を偽物に差し替える（`adapter.test.ts` の偽の ChatGPT）
-
-## dots が書き置いた記録の取り込み（dots/drop.ts。#878）
-
-- `DotsDrop` が `$TMPDIR/sai-dots/`（`DOTS_DROP_DIR`。本物を組むのは `main.ts` の `tmpdir()` だけで、`createApp` は `TerminalDeps.dotsDrop` を渡されたときだけ見る）を `DOTS_DROP_INTERVAL_MS`（5 秒）ごとに見る。止めるのは `dispose()`。同時の呼び出しは 1 回にまとめる
-- フォルダは `O_NOFOLLOW | O_DIRECTORY` で開き、持ち主が自分で、group / other が書けないときだけ読む。ファイルは `O_NOFOLLOW` で開いてから `fstat` で普通のファイル・持ち主を確かめる（確かめてから開くと差し替えられる）。読むのは `.json` だけ（`.tmp` は書きかけ）、1 回に `DROP_MAX_FILES`（200）まで
-- 中身は `parseExchange()`（`user_text`・`reply_text` は空でなく `DOTS_TEXT_MAX` まで、`thread` は空白を詰めて 120 字まで、`at` は読めれば使い、無ければファイルの更新時刻）。読めない・`DROP_FILE_MAX_BYTES`（256 KiB）を超えるものは消す
-- 受信箱には `importExchange()` で 2 行（`chatgpt-human` の投稿と `dots` の返答）。id は中身の SHA-256 から作るので、同じものを 2 回置かれても・消す前に落ちて読み直しても重ならない。会話の id は `dropConversationId()`（名前ごと、無ければ Asia/Tokyo の日ごと。`drop-` で始まり、UUID ではないので `POST /api/dots` で続けて送れない）
-- `shared/dots.ts` は `chatgpt-human` の状態の行を見ず、返答の有無で `done` / `unknown` にする。**配る（#873 のイベントを作る）のは `sai-human` だけ**なので、取り込んだ投稿が dots へ送り返されることはない
-- 本物の `main.ts` を立てるテスト（`main.test.ts`）は `TMPDIR` を一時ディレクトリに向ける（向けないと本物の置き場を取り込んで消す）。捨てのサーバも同じ

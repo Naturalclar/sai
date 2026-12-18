@@ -17,7 +17,6 @@ import { useNarrow } from './useNarrow'
 import { nextDiff, visibleDiff, type DiffOrigin, type OpenDiff } from './feedDiff.ts'
 import { FeedView } from './FeedView'
 import { TodoView } from './TodoView'
-import { DotsView } from './DotsView'
 import { RoomView } from './RoomView'
 import { NewSessionView } from './NewSessionView'
 import { PrListView } from './PrListView'
@@ -70,13 +69,12 @@ export interface PaneProps extends StatusProps {
   linear: string
 }
 
-/** サイドバーで選ばれている項目。固定の「フィード」「要対応」「PR」「ルーム」「dots」もセッションと同じ 1 項目として扱う（PR 1 本は「PR」の下） */
+/** サイドバーで選ばれている項目。固定の「フィード」「要対応」「PR」「ルーム」もセッションと同じ 1 項目として扱う（PR 1 本は「PR」の下） */
 function navOf(route: Route): NavTarget {
   if (route.name === 'session') return { kind: 'session', id: route.id }
   if (route.name === 'todo') return { kind: 'todo' }
   if (route.name === 'prs' || route.name === 'pr' || route.name === 'pr-explain') return { kind: 'prs' }
   if (route.name === 'room') return { kind: 'room' }
-  if (route.name === 'dots') return { kind: 'dots' }
   return { kind: 'feed' }
 }
 
@@ -403,10 +401,10 @@ export function App() {
       }
       if (action === 'feed') {
         const name = parseRoute(location.hash).name
-        if (name !== 'session' && name !== 'todo' && name !== 'new' && name !== 'prs' && name !== 'pr' && name !== 'pr-explain' && name !== 'usage' && name !== 'room' && name !== 'dots') return
+        if (name !== 'session' && name !== 'todo' && name !== 'new' && name !== 'prs' && name !== 'pr' && name !== 'pr-explain' && name !== 'usage' && name !== 'room') return
         e.preventDefault()
-        // 全幅の画面（PR 1 本・使用量・ルーム・dots との会話）からは、並びのフォーカスのあるペインへ戻る（並べておいたペインをフィードに入れ替えない。#759）
-        const back = name === 'pr' || name === 'usage' || name === 'room' || name === 'dots' ? focusedItem(layout) : null
+        // 全幅の画面（PR 1 本・使用量・ルーム）からは、並びのフォーカスのあるペインへ戻る（並べておいたペインをフィードに入れ替えない。#759）
+        const back = name === 'pr' || name === 'usage' || name === 'room' ? focusedItem(layout) : null
         if (back) goTo(back)
         else location.hash = '#/feed'
         return
@@ -558,8 +556,6 @@ export function App() {
           <a className="menu-link" href="#/usage">使用量（トークンと費用）</a>
           {/* エージェント同士のチャットルーム（#951） */}
           <a className="menu-link" href="#/room">チャットルーム</a>
-          {/* dots との会話ログ（#872） */}
-          <a className="menu-link" href="#/dots">dots との会話</a>
           {/* 一言の入切・口・モデルはどの幅でもここ（#288。前は環境変数）。PUT の失敗もここに出す */}
           {settings && <DigestEngineControls settings={settings} busy={settingsBusy} error={settingsError} onChange={(p) => void updateSettings(p)} />}
           {/* PR の要約を作る口（#790。既定は一言と同じ口） */}
@@ -667,7 +663,7 @@ export function App() {
               )
             })
           ) : (
-            // ペインに入れない画面（PR 1 本・使用量・ルーム・dots との会話）と `#/`（フィード）は全幅。並びには触らないので、戻れば並びが戻る
+            // ペインに入れない画面（PR 1 本・使用量・ルーム）と `#/`（フィード）は全幅。並びには触らないので、戻れば並びが戻る
             <ChatPane focused>
             {route.name === 'pr' ? (
               <PrView key={`${route.repo}#${route.number}`} repo={route.repo} number={route.number} onStatus={onStatus} onInsertToSession={insertToSession} {...(narrow ? {} : { onOpenBeside: openBesideItem })} />
@@ -675,8 +671,6 @@ export function App() {
               <UsageView onStatus={onStatus} onOpenSidebar={openSidebar} />
             ) : route.name === 'room' ? (
               <RoomView thread={route.thread ?? null} onStatus={onStatus} onOpenSidebar={openSidebar} />
-            ) : route.name === 'dots' ? (
-              <DotsView onStatus={onStatus} onOpenSidebar={openSidebar} />
             ) : (
               feedView(true)
             )}

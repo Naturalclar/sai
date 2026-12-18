@@ -19,8 +19,6 @@ export type Route =
   | { name: 'prs' }
   /** 使用量の画面（#602） */
   | { name: 'usage' }
-  /** dots との会話ログ（#872） */
-  | { name: 'dots' }
   /** エージェント同士のチャットルーム（#951）。`thread` が無ければスレッドの一覧だけ */
   | { name: 'room'; thread?: string }
   /** PR 1 本（#524）。`repo` は `owner/repo` */
@@ -53,7 +51,6 @@ export function parseRoute(hash: string): Route {
   if (hash === '#/todo') return { name: 'todo' }
   if (hash === '#/new') return { name: 'new' }
   if (hash === '#/usage') return { name: 'usage' }
-  if (hash === '#/dots') return { name: 'dots' }
   // チャットルーム（#951）。スレッドの id はサーバが振る UUID だけ（違う形は一覧へ）
   if (hash === '#/room' || hash.startsWith('#/room/')) {
     const thread = hash.match(/^#\/room\/([0-9a-f-]{36})$/)?.[1]

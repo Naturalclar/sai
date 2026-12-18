@@ -10,6 +10,10 @@
 //   `unattended_projects`（#922）は、許可を聞かないモード（Auto mode・素通し）のセッションにも `sai_send` で送ってよいリポジトリ。
 //   書いていないリポジトリのそのモードのセッションには送らない（`send` が無ければ、書いてあっても送れない）
 //   }]
+// `"room"` と `"room_as": "muse"`（#951）はチャットルームの分。**そのエージェントの端末だけを `src` にした grant に書く**
+// （`autogroup:member` に書くと、全部の端末がその名前になる）
+import { isExternalAgent } from '../../shared/types.ts'
+import type { ExternalAgent } from '../../shared/types.ts'
 import type { CapMap, Identity } from '../auth.ts'
 
 /** grants の `app` に書く capability の名前 */
@@ -19,10 +23,12 @@ export const MCP_CAP = 'github.com/naturalclar/sai/cap/mcp'
  * ツールのまとまり。`read` = 一覧・本文・手順を読む、`draft` = 宛先の入力欄に案を置く（#565。ターンは起こさず、送るのは人）、
  * `archive` = 指定したセッションを一覧とフィードから隠す（明示的な grant が必要）、
  * `send` = 別のセッションに送る・返答を待つ、外部エージェントの会話を記録する（`sai_record`。新しい scope を作らず
- * `send` を流用するのは、tailnet の ACL を書き換えずに済ませるため。記録は行を足すだけでターンは起こさない）
+ * `send` を流用するのは、tailnet の ACL を書き換えずに済ませるため。記録は行を足すだけでターンは起こさない）、
+ * `room` = チャットルーム（#951）を読む・書く。`read` / `send` には含めず、ループバックには出さない
+ * （手元のセッションが `read` で読めると、外のエージェントの文がそのままセッションに入る）
  */
-export type McpScope = 'read' | 'draft' | 'send' | 'archive'
-const SCOPES: readonly McpScope[] = ['read', 'draft', 'send', 'archive']
+export type McpScope = 'read' | 'draft' | 'send' | 'archive' | 'room'
+const SCOPES: readonly McpScope[] = ['read', 'draft', 'send', 'archive', 'room']
 
 export interface McpAccess {
   scopes: ReadonlySet<McpScope>
@@ -40,6 +46,8 @@ export interface McpAccess {
    * capability に書いたものだけで、既定は空（ループバック・capability の無い tailnet のユーザーには付かない）
    */
   unattendedProjects: ReadonlySet<string>
+  /** チャットルームでの名前（#951。capability の `room_as`）。無い・2 つ以上あるときは空（選ばずに断る） */
+  roomAs: ExternalAgent | ''
 }
 
 /** `owner/repo` の形にそろえる（小文字）。形が違えば空（`*` のような書き方で全部を開けない） */
@@ -61,16 +69,18 @@ export function normalizeOrigin(value: string): string {
 }
 
 /** capability（`MCP_CAP` の値の配列）から、使ってよいツールのまとまりと Origin を集める。知らない値は捨てる */
-export function parseMcpCaps(caps: CapMap): { scopes: Set<McpScope>; origins: Set<string>; unattendedProjects: Set<string> } {
+export function parseMcpCaps(caps: CapMap): { scopes: Set<McpScope>; origins: Set<string>; unattendedProjects: Set<string>; roomNames: Set<ExternalAgent> } {
   const scopes = new Set<McpScope>()
   const origins = new Set<string>()
   const unattendedProjects = new Set<string>()
+  const roomNames = new Set<ExternalAgent>()
   for (const entry of caps[MCP_CAP] ?? []) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
     const e = entry as Record<string, unknown>
     if (Array.isArray(e.tools)) {
       for (const t of e.tools) if (SCOPES.includes(t as McpScope)) scopes.add(t as McpScope)
     }
+    if (isExternalAgent(e.room_as)) roomNames.add(e.room_as)
     if (Array.isArray(e.origins)) {
       for (const o of e.origins) {
         const origin = typeof o === 'string' ? normalizeOrigin(o) : ''
@@ -84,7 +94,20 @@ export function parseMcpCaps(caps: CapMap): { scopes: Set<McpScope>; origins: Se
       }
     }
   }
-  return { scopes, origins, unattendedProjects }
+  return { scopes, origins, unattendedProjects, roomNames }
+}
+
+/**
+ * エージェントの端末か（#951）。capability に `room` か `room_as` があるもの（`room_as` の値が読めなくても当てる）。
+ * 人と同じログインで繋がるので、画面の口から「人」として書かせないために見る
+ */
+export function isRoomDevice(who: Identity): boolean {
+  if (who.kind === 'local') return false
+  return (who.caps[MCP_CAP] ?? []).some((e) => {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) return false
+    const { tools, room_as } = e as Record<string, unknown>
+    return room_as !== undefined || (Array.isArray(tools) && tools.includes('room'))
+  })
 }
 
 /**
@@ -94,12 +117,13 @@ export function parseMcpCaps(caps: CapMap): { scopes: Set<McpScope>; origins: Se
  * - タグ付きの端末: capability に書いたものだけ（無ければ何も使えない）
  */
 export function mcpAccess(who: Identity): McpAccess {
-  if (who.kind === 'local') return { scopes: new Set(['read', 'draft']), origins: new Set(), caller: 'このマシン', identified: false, unattendedProjects: new Set() }
+  if (who.kind === 'local') return { scopes: new Set(['read', 'draft']), origins: new Set(), caller: 'このマシン', identified: false, unattendedProjects: new Set(), roomAs: '' }
   const granted = parseMcpCaps(who.caps)
   if (who.kind === 'tailnet') {
     granted.scopes.add('read')
     granted.scopes.add('draft')
   }
+  const roomAs: ExternalAgent | '' = granted.roomNames.size === 1 ? [...granted.roomNames][0]! : ''
   const identified = who.kind === 'tailnet' ? !!who.login : !!who.node
-  return { scopes: granted.scopes, origins: granted.origins, unattendedProjects: granted.unattendedProjects, caller: who.kind === 'tailnet' ? who.login : `タグ付きの端末 ${who.node || '(名前なし)'}`, identified }
+  return { scopes: granted.scopes, origins: granted.origins, unattendedProjects: granted.unattendedProjects, caller: who.kind === 'tailnet' ? who.login : `タグ付きの端末 ${who.node || '(名前なし)'}`, identified, roomAs }
 }

@@ -21,6 +21,8 @@ export type Route =
   | { name: 'usage' }
   /** dots との会話ログ（#872） */
   | { name: 'dots' }
+  /** エージェント同士のチャットルーム（#951）。`thread` が無ければスレッドの一覧だけ */
+  | { name: 'room'; thread?: string }
   /** PR 1 本（#524）。`repo` は `owner/repo` */
   | { name: 'pr'; repo: string; number: number }
   /** PR の解説（#881 の `/brief-pr`）をペインで見る（#887）。`repo` は `owner/repo` */
@@ -52,6 +54,11 @@ export function parseRoute(hash: string): Route {
   if (hash === '#/new') return { name: 'new' }
   if (hash === '#/usage') return { name: 'usage' }
   if (hash === '#/dots') return { name: 'dots' }
+  // チャットルーム（#951）。スレッドの id はサーバが振る UUID だけ（違う形は一覧へ）
+  if (hash === '#/room' || hash.startsWith('#/room/')) {
+    const thread = hash.match(/^#\/room\/([0-9a-f-]{36})$/)?.[1]
+    return thread ? { name: 'room', thread } : { name: 'room' }
+  }
   // GitHub の PR（#524）。1 本は `#/pr/<owner>/<repo>/<番号>`（番号は数字だけ。壊れていれば一覧へ）
   if (hash === '#/prs') return { name: 'prs' }
   // PR の解説のペイン（#887）も同じ形（`#/pr-explain/<owner>/<repo>/<番号>`）

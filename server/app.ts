@@ -129,6 +129,8 @@ import { FEEDBACK_FILE, FeedbackStore } from './digest/feedback.ts'
 import { createDotsRoutes, DOTS_PATH } from './dots/dotsRoutes.ts'
 import { DOTS_INBOX_FILE, DotsInbox } from './dots/inbox.ts'
 import { DOTS_DROP_INTERVAL_MS, DotsDrop } from './dots/drop.ts'
+import { ROOM_FILE, RoomStore } from './room/room.ts'
+import { createRoomRoutes, isRoomPath } from './room/roomRoutes.ts'
 import { DIGEST_NOTE_MAX, isDigestFeedbackReason, isDigestUsageReason } from '../shared/digestFeedback.ts'
 import type { DigestFeedbackRequest, DigestFeedbackResponse } from '../shared/digestFeedback.ts'
 import { isDigestModel, isDigestProvider } from '../shared/digestSettings.ts'
@@ -1402,6 +1404,8 @@ export function createApp(
   // dots で直接話した会話の取り込み（#878）。dots が `$TMPDIR/sai-dots/` に置いたファイルを数秒ごとに受信箱へ（外には出さない）
   const dotsDrop = terminal.dotsDrop ? new DotsDrop(terminal.dotsDrop.dir, dotsInbox) : null
   dotsDrop?.start(terminal.dotsDrop?.intervalMs ?? DOTS_DROP_INTERVAL_MS)
+  // エージェント同士のチャットルーム（#951）。書くのはこのサーバだけ。セッションには流さない・外には出さない
+  const room = new RoomStore(join(store.directory, ROOM_FILE))
 
   /** 一言の対象を探して列に積む。3 秒ごとの応答のついでに呼ぶので軽い（無効なら何もしない） */
   const scanDigest = async (days: number): Promise<void> => {
@@ -3859,6 +3863,9 @@ export function createApp(
   // ---- dots との会話ログ（#872）: 中身は `server/dots/dotsRoutes.ts`。受信箱に足して読むだけ
   const { getDots, postDots } = createDotsRoutes({ json, error, readJson, isCrossOrigin, dotsInbox })
 
+  // ---- エージェント同士のチャットルーム（#951）の画面の口: 中身は `server/room/roomRoutes.ts`。MCP の口は `server/mcp/roomTools.ts`
+  const { roomHttp } = createRoomRoutes({ json, error, readJson, isCrossOrigin, jsonByRev, room })
+
   // ---- tailnet から MCP で呼ぶ口（#312）: 中身は `server/mcp/mcpRoutes.ts`（#809）。状態の持ち主はここのまま
 
   /** tailnet から送った回数（呼んだ人ごと） */
@@ -3866,7 +3873,7 @@ export function createApp(
   const mcpLimiter = new McpSendLimiter(Date.now, join(store.directory, MCP_SENDS_FILE))
   /** 見張りの写し（#931）。MCP の `sai_reviews` と画面の `GET /api/reviews`（#933）が同じものを読む。本物の置き場を組むのは `main.ts` だけ */
   const reviewSnapshot = terminal.reviewSnapshot ?? new ReviewSnapshot('')
-  const { mcpBusy, mcpHttp } = createMcpRoutes({ ...ctx, mcpLimiter, reviewSnapshot })
+  const { mcpBusy, mcpHttp } = createMcpRoutes({ ...ctx, mcpLimiter, reviewSnapshot, room })
 
   /**
    * POST /api/approvals。返信中の CLI から（server/approvals/approve-mcp.ts 経由で）許可・質問を預かる。
@@ -4584,6 +4591,14 @@ export function createApp(
     }
     // タグ付きの端末（ユーザーがいない）は画面・REST を使えない。capability を与えた /mcp だけ
     if (who.kind === 'tagged') return error(res, 401, 'unauthorized: タグ付きの端末から使えるのは /mcp だけです')
+    // チャットルーム（#951）。書けるメソッドと相手の検査は `roomHttp()` の中
+    if (isRoomPath(path)) {
+      try {
+        return await roomHttp(req, res, path, method, who, q)
+      } catch (err) {
+        return error(res, 500, err instanceof Error ? err.message : String(err))
+      }
+    }
     // 書き込みは「返信と新しいセッションと新しい worktree（#847）と PR のレビューの投稿（#526）は POST」「表示名は PUT」「アイコンは PUT / DELETE」「承認の預かりと答えは POST」「Manager の案を捨てる・入れた（#565）は POST」「自分の表示名は PUT、アイコンは PUT / DELETE」
     // 「設定は PUT」「預かった返信の再開は POST、取り消しは DELETE」「成果の確認済み（#903）は PUT」だけ。それ以外は GET / HEAD のみ
     const writable =
@@ -5203,9 +5218,11 @@ export function createApp(
         // 別のセッションへ送って返答を待っている数（#823）。数だけで、送り先・本文は載せない。変わったら rev も変える
         const agent_waiting = await agentWaitingOf()
         const waitingKey = Object.entries(agent_waiting).map(([k, c]) => `${k}:${c.waiting}:${c.failed}`).join(',')
+        // ルームの未読（#951。数だけ）。読めないときは 0 で、理由はルームの画面に出す
+        const room_unread = await room.unread('human').catch(() => 0)
         const body: SessionsResponse = {
           // 足りないフックは rev に混ぜる（設定を直したら、次の行を待たずにバナーが消える）
-          rev: revWith(rev, replying, approvalMapKey(pendingApprovals), build_stale, digest.revKey(), `${queue.key()}|${loops.key()}|${waits.key()}|${codexConfigKey()}`) + (hooks_missing.length ? `~hooks:${hooks_missing.join(',')}` : '') + (claude_logged_out ? '~auth:out' : '') + (attachments_over ? `~att:${attachments_over.bytes}` : '') + (waitingKey ? `~aw:${waitingKey}` : ''),
+          rev: revWith(rev, replying, approvalMapKey(pendingApprovals), build_stale, digest.revKey(), `${queue.key()}|${loops.key()}|${waits.key()}|${codexConfigKey()}`) + (hooks_missing.length ? `~hooks:${hooks_missing.join(',')}` : '') + (claude_logged_out ? '~auth:out' : '') + (attachments_over ? `~att:${attachments_over.bytes}` : '') + (waitingKey ? `~aw:${waitingKey}` : '') + (room_unread ? `~room:${room_unread}` : ''),
           days,
           total: pool.length,
           sessions: withLastSummary(
@@ -5226,6 +5243,7 @@ export function createApp(
           codex_config_holds: Object.fromEntries(codexConfigHolds),
           approvals: pendingApprovals,
           agent_waiting,
+          room_unread,
           build_stale,
           record_version,
           hooks_missing,

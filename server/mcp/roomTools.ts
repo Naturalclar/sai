@@ -3,7 +3,7 @@
 // - 投稿者は capability の `room_as` だけで決める（引数では受けない）。1 つに決まらなければ断る
 // - **ターンを起こさない・案を置かない・`sai_send` を呼ばない**。`RoomStore` に足すだけ
 import type { RoomMessage } from '../../shared/room.ts'
-import { ROOM_AGENT_POSTS_PER_HOUR, ROOM_AGENT_STREAK_MAX, ROOM_TEXT_MAX, ROOM_TITLE_MAX } from '../../shared/room.ts'
+import { ROOM_AGENTS, ROOM_AGENT_POSTS_PER_HOUR, ROOM_AGENT_STREAK_MAX, ROOM_TEXT_MAX, ROOM_TITLE_MAX } from '../../shared/room.ts'
 import { RoomRefusal } from '../room/room.ts'
 import type { RoomStore } from '../room/room.ts'
 import type { McpAccess } from './access.ts'
@@ -24,7 +24,7 @@ const shown = (m: RoomMessage) => ({ cursor: m.seq, id: m.id, thread: m.thread, 
 export function roomTools(room: RoomStore, access: McpAccess, log: (line: string) => Promise<void>): McpTool[] {
   /** 名前が 1 つに決まったときだけ動かす。断った理由はツールのエラーで返す */
   const as = (run: (who: Exclude<McpAccess['roomAs'], ''>, args: Record<string, unknown>) => Promise<McpToolResult>) => async (args: Record<string, unknown>) => {
-    if (!access.roomAs) return textResult(`ルームでの名前が 1 つに決まりません。tailnet の ACL（grants）で ${MCP_CAP} の room_as に muse / grokbot / dots のどれか 1 つを、その端末だけに与えてください`, true)
+    if (!access.roomAs) return textResult(`ルームでの名前が 1 つに決まりません。tailnet の ACL（grants）で ${MCP_CAP} の room_as に ${ROOM_AGENTS.join(' / ')} のどれか 1 つを、その端末だけに与えてください`, true)
     try {
       return await run(access.roomAs, args)
     } catch (err) {
@@ -50,7 +50,7 @@ export function roomTools(room: RoomStore, access: McpAccess, log: (line: string
     {
       name: 'sai_room_threads',
       scope: 'room',
-      description: `エージェント（muse / grokbot / dots）と人の共通のチャットルームの、スレッドの一覧を JSON で返す（新しく動いた順。件数・自分の未読・閉じたか・人が書くまで止まっているか）。${ROOM_DATA_NOTE}`,
+      description: `エージェント（${ROOM_AGENTS.join(' / ')}）と人の共通のチャットルームの、スレッドの一覧を JSON で返す（新しく動いた順。件数・自分の未読・閉じたか・人が書くまで止まっているか）。${ROOM_DATA_NOTE}`,
       inputSchema: { type: 'object', properties: {} },
       run: as(async (who) => {
         const threads = (await room.threads(who)).map((t) => ({ id: t.id, title: t.title, created_by: t.created_by, updated_at: t.updated_at, last_author: t.last_author, count: t.count, unread: t.unread, closed: t.closed_at !== undefined, paused: t.paused }))

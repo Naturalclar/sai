@@ -29,6 +29,8 @@ const whois: Record<string, WhoisInfo> = {
   '100.64.0.3': device('laptop', { tools: ['read', 'draft', 'send'] }),
   '100.64.0.4': device('both', { tools: ['room'], room_as: 'muse' }, { room_as: 'dots' }),
   '100.64.0.5': device('typo', { tools: ['room'], room_as: 'human' }),
+  // タグ付きの端末（ユーザーがいない）。ルームにだけ入る名前（#954）
+  '100.64.0.6': { login: '', tagged: true, node: 'agent-c', caps: { [MCP_CAP]: [{ tools: ['room'], room_as: 'duet' }] } },
 }
 const via = (n: number) => ({ 'Tailscale-User-Login': LOGIN, 'X-Forwarded-For': `100.64.0.${n}` })
 const MUSE = via(1)
@@ -92,6 +94,20 @@ test('ループバックと、room を与えていない端末には、ルーム
   assert.ok(!(await rpc('initialize', {}, {})).result.instructions?.includes('sai_room'), '手元のセッションには、あることも言わない')
   assert.deepEqual((await tools(MUSE)).sort(), ROOM_TOOLS)
   assert.ok((await rpc('initialize', {}, MUSE)).result.instructions?.includes('sai_room'))
+})
+
+test('ルームにだけ入る名前（duet）は、タグ付きの端末から読み書きでき、画面の口には入れない（#954）', async () => {
+  const DUET = { 'X-Forwarded-For': '100.64.0.6' }
+  assert.deepEqual((await tools(DUET)).sort(), ROOM_TOOLS)
+  assert.deepEqual((await rpc('tools/list', {}, DUET)).result.tools?.map((t) => t.name).sort(), ROOM_TOOLS, 'ルームのほかは何も出ない')
+  const posted = await ok('sai_room_post', { title: 'duet の題', text: 'duet から' }, DUET)
+  assert.deepEqual([posted.you, posted.posted], ['duet', true])
+  assert.equal((await ok('sai_room_threads', {}, MUSE)).threads.find((t) => t.id === posted.thread)?.unread, 1, 'ほかのエージェントの未読になる')
+  assert.equal((await ok('sai_room_threads', {}, DUET)).threads.find((t) => t.id === posted.thread)?.unread, 0, '自分の投稿は未読にしない')
+  assert.equal((await screen(posted.thread)).messages[0]?.author, 'duet')
+  assert.equal((await web('POST', '', { thread: posted.thread, text: '人として' }, DUET)).status, 401)
+  assert.equal((await fetch(`${base}/api/room`, { headers: DUET })).status, 401)
+  await web('DELETE', `/threads/${posted.thread}`)
 })
 
 test('名前が 2 つある・知らない名前の端末は、選ばずに断る', async () => {

@@ -224,7 +224,7 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 
 ## チャットルーム（#951）
 
-外部エージェント（`muse` / `grokbot` / `dots`）と人が書く共通のルーム。決まりは `shared/room.ts`（純粋関数）、置き場は `server/room/room.ts` の `RoomStore`（`room.json`）、画面の口は `server/room/roomRoutes.ts`、MCP のツールは `server/mcp/roomTools.ts`。
+外部エージェント（`muse` / `grokbot` / `dots`）と、ルームにだけ入る `duet`（#954）と人が書く共通のルーム。名前は `shared/room.ts` の `RoomAgent`（`ExternalAgent` に `duet` を足したもの。`sai_record`・セッションの一覧・返信の決まりは `ExternalAgent` のまま）で、画面の表示名と頭文字は `web/src/roomLog.ts` の `ROOM_ONLY_LABEL` / `ROOM_ONLY_INITIAL`。決まりは `shared/room.ts`（純粋関数）、置き場は `server/room/room.ts` の `RoomStore`（`room.json`）、画面の口は `server/room/roomRoutes.ts`、MCP のツールは `server/mcp/roomTools.ts`。
 
 - **投稿者はサーバが決める**: MCP は capability の `room_as`（`McpAccess.roomAs`。2 つ以上なら空にして断る）、画面は `human`。`access.caller`（ログイン名）は人の端末と同じなので使わない
 - **画面の口の書き込みは `isRoomDevice()` の端末を断る**（`isCrossOrigin()` に加えて）。エージェントの端末は人と同じログインで REST にも届くので、断らないと「人」として書けて、エージェントだけで続く上限も戻せる。`room_as` の値が読めなくても当てる

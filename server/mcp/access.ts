@@ -12,8 +12,8 @@
 //   }]
 // `"room"` と `"room_as": "muse"`（#951）はチャットルームの分。**そのエージェントの端末だけを `src` にした grant に書く**
 // （`autogroup:member` に書くと、全部の端末がその名前になる）
-import { isExternalAgent } from '../../shared/types.ts'
-import type { ExternalAgent } from '../../shared/types.ts'
+import { isRoomAgent } from '../../shared/room.ts'
+import type { RoomAgent } from '../../shared/room.ts'
 import type { CapMap, Identity } from '../auth.ts'
 
 /** grants の `app` に書く capability の名前 */
@@ -47,7 +47,7 @@ export interface McpAccess {
    */
   unattendedProjects: ReadonlySet<string>
   /** チャットルームでの名前（#951。capability の `room_as`）。無い・2 つ以上あるときは空（選ばずに断る） */
-  roomAs: ExternalAgent | ''
+  roomAs: RoomAgent | ''
 }
 
 /** `owner/repo` の形にそろえる（小文字）。形が違えば空（`*` のような書き方で全部を開けない） */
@@ -69,18 +69,18 @@ export function normalizeOrigin(value: string): string {
 }
 
 /** capability（`MCP_CAP` の値の配列）から、使ってよいツールのまとまりと Origin を集める。知らない値は捨てる */
-export function parseMcpCaps(caps: CapMap): { scopes: Set<McpScope>; origins: Set<string>; unattendedProjects: Set<string>; roomNames: Set<ExternalAgent> } {
+export function parseMcpCaps(caps: CapMap): { scopes: Set<McpScope>; origins: Set<string>; unattendedProjects: Set<string>; roomNames: Set<RoomAgent> } {
   const scopes = new Set<McpScope>()
   const origins = new Set<string>()
   const unattendedProjects = new Set<string>()
-  const roomNames = new Set<ExternalAgent>()
+  const roomNames = new Set<RoomAgent>()
   for (const entry of caps[MCP_CAP] ?? []) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
     const e = entry as Record<string, unknown>
     if (Array.isArray(e.tools)) {
       for (const t of e.tools) if (SCOPES.includes(t as McpScope)) scopes.add(t as McpScope)
     }
-    if (isExternalAgent(e.room_as)) roomNames.add(e.room_as)
+    if (isRoomAgent(e.room_as)) roomNames.add(e.room_as)
     if (Array.isArray(e.origins)) {
       for (const o of e.origins) {
         const origin = typeof o === 'string' ? normalizeOrigin(o) : ''
@@ -123,7 +123,7 @@ export function mcpAccess(who: Identity): McpAccess {
     granted.scopes.add('read')
     granted.scopes.add('draft')
   }
-  const roomAs: ExternalAgent | '' = granted.roomNames.size === 1 ? [...granted.roomNames][0]! : ''
+  const roomAs: RoomAgent | '' = granted.roomNames.size === 1 ? [...granted.roomNames][0]! : ''
   const identified = who.kind === 'tailnet' ? !!who.login : !!who.node
   return { scopes: granted.scopes, origins: granted.origins, unattendedProjects: granted.unattendedProjects, caller: who.kind === 'tailnet' ? who.login : `タグ付きの端末 ${who.node || '(名前なし)'}`, identified, roomAs }
 }

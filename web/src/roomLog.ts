@@ -2,9 +2,13 @@
 import type { RoomAuthor, RoomMessage, RoomThreadSummary } from '../../shared/room.ts'
 import { AGENT_INITIAL, AGENT_LABEL } from './chatGroups.ts'
 
-export const roomAuthorName = (author: RoomAuthor): string => (author === 'human' ? 'あなた' : (AGENT_LABEL[author] ?? author))
+/** ルームにだけ入る名前（#954）の表示名と頭文字。セッションの一覧には出ないので `AGENT_LABEL` には足さない */
+const ROOM_ONLY_LABEL: Record<string, string> = { duet: 'claude duet' }
+const ROOM_ONLY_INITIAL: Record<string, string> = { duet: 'Du' }
+
+export const roomAuthorName = (author: RoomAuthor): string => (author === 'human' ? 'あなた' : (ROOM_ONLY_LABEL[author] ?? AGENT_LABEL[author] ?? author))
 /** アバターの頭文字 */
-export const roomAuthorMark = (author: RoomAuthor): string => (author === 'human' ? '私' : (AGENT_INITIAL[author] ?? '?'))
+export const roomAuthorMark = (author: RoomAuthor): string => (author === 'human' ? '私' : (ROOM_ONLY_INITIAL[author] ?? AGENT_INITIAL[author] ?? '?'))
 
 const QUOTE_MAX = 60
 

@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { advanceRoomRead, emptyRoom, isRoomUnread, parseRoom, pruneRoom, ROOM_AGENT_POSTS_PER_HOUR, ROOM_AGENT_STREAK_MAX, ROOM_KEEP_DAYS, ROOM_KEEP_MESSAGES, ROOM_TEXT_MAX, roomAgentRefusal, roomSecretKind, roomTextRefusal, roomThreads, roomTitle } from './room.ts'
+import { EXTERNAL_AGENTS } from './types.ts'
+import { advanceRoomRead, isRoomAgent, ROOM_AGENTS, emptyRoom, isRoomUnread, parseRoom, pruneRoom, ROOM_AGENT_POSTS_PER_HOUR, ROOM_AGENT_STREAK_MAX, ROOM_KEEP_DAYS, ROOM_KEEP_MESSAGES, ROOM_TEXT_MAX, roomAgentRefusal, roomSecretKind, roomTextRefusal, roomThreads, roomTitle } from './room.ts'
 import type { RoomMessage, RoomState } from './room.ts'
 
 const NOW = Date.parse('2026-12-18T00:00:00Z')
@@ -66,6 +67,14 @@ test('roomTextRefusal: 長さは字で数え、秘密に見えるものは中身
   assert.equal(roomSecretKind(['-----BEGIN', 'OPENSSH PRIVATE', 'KEY-----'].join(' ')), '秘密鍵')
   for (const plain of ['task-force-of-many-words-that-is-long-enough-to-match', 'コミット da1011b9c29585175386002f1c89c12eb5f204cb', 'https://github.com/o/r/pull/1']) assert.equal(roomSecretKind(plain), '', plain)
   assert.equal(roomTitle(' 一行\n二行\t三 '), '一行 二行 三')
+})
+
+test('duet はルームにだけ入る名前で、外部エージェント（sai_record・セッションの一覧）には入れない（#954）', () => {
+  assert.ok(ROOM_AGENTS.includes('duet') && isRoomAgent('duet'))
+  assert.ok(!(EXTERNAL_AGENTS as readonly string[]).includes('duet'))
+  for (const bad of ['human', 'claude', 'Duet', '', undefined]) assert.equal(isRoomAgent(bad), false, String(bad))
+  const s = { ...emptyRoom(), next_seq: 2, threads: [{ id: 't1', title: '題', created_at: new Date(NOW).toISOString(), created_by: 'duet' as const }], messages: [msg(1, { author: 'duet' })] }
+  assert.ok(parseRoom(JSON.parse(JSON.stringify(s))), 'duet の投稿のあるファイルを読める')
 })
 
 test('parseRoom: 形が違えば null（空とみなさない）', () => {

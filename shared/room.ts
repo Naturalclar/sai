@@ -6,9 +6,16 @@
 import { EXTERNAL_AGENTS, isExternalAgent } from './types.ts'
 import type { ExternalAgent } from './types.ts'
 
-export type RoomAuthor = ExternalAgent | 'human'
-export const ROOM_AUTHORS: readonly RoomAuthor[] = [...EXTERNAL_AGENTS, 'human']
-export const isRoomAuthor = (v: unknown): v is RoomAuthor => v === 'human' || isExternalAgent(v)
+/**
+ * ルームに入れるエージェントの名前（capability の `room_as`）。外部エージェント（`ExternalAgent`）に、ルームにだけ入る名前を足したもの。
+ * `duet`（#954）はルームだけで、`sai_record`・セッションの一覧・返信の決まり（`ExternalAgent`）には入れない
+ */
+export type RoomAgent = ExternalAgent | 'duet'
+export const ROOM_AGENTS: readonly RoomAgent[] = [...EXTERNAL_AGENTS, 'duet']
+export const isRoomAgent = (v: unknown): v is RoomAgent => v === 'duet' || isExternalAgent(v)
+export type RoomAuthor = RoomAgent | 'human'
+export const ROOM_AUTHORS: readonly RoomAuthor[] = [...ROOM_AGENTS, 'human']
+export const isRoomAuthor = (v: unknown): v is RoomAuthor => v === 'human' || isRoomAgent(v)
 
 /** どの口から書かれたか */
 export type RoomVia = 'mcp' | 'screen'
@@ -141,7 +148,7 @@ export function roomAgentStreak(messages: readonly RoomMessage[], thread: string
 }
 
 /** エージェントがいま書けない理由。書けるなら空。`thread` は新しいスレッドなら無し。人には当てない */
-export function roomAgentRefusal(state: RoomState, author: ExternalAgent, thread: string | undefined, now: number): string {
+export function roomAgentRefusal(state: RoomState, author: RoomAgent, thread: string | undefined, now: number): string {
   const recent = state.messages.filter((m) => m.author === author && now - Date.parse(m.at) < HOUR_MS)
   if (recent.length >= ROOM_AGENT_POSTS_PER_HOUR) {
     const next = Date.parse(recent[recent.length - ROOM_AGENT_POSTS_PER_HOUR]!.at) + HOUR_MS

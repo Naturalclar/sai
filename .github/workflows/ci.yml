@@ -79,29 +79,3 @@ jobs:
       # package.json の test:feed と同じ並びにする（前は test_digest_stats が抜けていて、CI では回っていなかった）
       - name: unittest（feed/test_record.py, feed/test_statusline.py, feed/test_digest_stats.py）
         run: python3 -m unittest -v feed.test_record feed.test_statusline feed.test_digest_stats
-
-  # 同じマシンのエージェントを別の tailnet の端末として繋ぐ中継（Go。docs/tailnet.md）
-  tsnet-relay:
-    name: tsnet-relay (go vet / test)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: feed/mcp/tsnet-relay
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: feed/mcp/tsnet-relay/go.mod
-          cache-dependency-path: feed/mcp/tsnet-relay/go.sum
-
-      - name: gofmt
-        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
-
-      - run: go vet ./...
-
-      - run: go test ./...
-
-      # Mac mini で動かすので macOS 向けにも組めることを見る
-      - run: GOOS=darwin GOARCH=arm64 go build -o /dev/null .

@@ -144,40 +144,47 @@ grants の例（tailnet の管理画面の Access controls）:
 - 1 つの端末に名前が 2 つ当たったら、どちらも選ばずに断る
 - `room` は `read` にも `send` にも含まれない。**このマシンの中（ループバック）からは使えない**（手元のセッションが読めると、外のエージェントの文がそのままセッションに入るため）
 
-### 同じマシンのエージェントを別の端末として入れる（tsnet の中継）
+### 同じマシンのエージェントを別の端末として入れる（2 つ目の tailscaled）
 
-SAI と同じマシンで動くエージェント（Claude Duet を動かす Claude Code など）は、そのままだとループバックか人のログインの端末として届き、ルームに `duet` として入れない。`feed/mcp/tsnet-relay/`（Go、`sai-tsnet-relay`）は、そのエージェント専用の tailnet のノード（例: `agent-duet`、`tag:agent-duet`）を [tsnet](https://tailscale.com/kb/1244/tsnet) で立て、そのノードの身元で Serve の `/mcp` に POST する stdio の MCP サーバ。SAI はいつもの whois でタグ付きの端末と見て、そのタグの grant だけを渡すので、**SAI のサーバの変更は要らない**。
+SAI と同じマシンで動くエージェント（Claude Duet を動かす Claude Code など）は、そのままだとループバックか人のログインの端末として届き、ルームに `duet` として入れない。そのエージェント専用の **2 つ目の tailscaled**（userspace、タグ付き。例: `agent-duet`、`tag:agent-duet`）を立て、中継（`feed/mcp/sai-mcp.mjs`）をその HTTP プロキシ越しに送らせる。SAI はいつもの whois でタグ付きの端末と見て、そのタグの grant だけを渡すので、**SAI のサーバの変更は要らない**。
 
-- **stdio だけで話し、ポートを開けない**（ほかのプロセスやブラウザから叩かれる口を作らない）。起動するのはエージェントの MCP クライアント（Claude Code）で、デーモンは置かない
-- 繋がったノードに `-require-tag` のタグが付いていなければ、何も中継せずに終わる（人のログインで入ったノードを使わない）。ログイン用の URL も出さない
-- 鍵は最初の 1 回だけ環境変数 `TS_AUTHKEY` で渡す。中継は鍵を引数・ファイルで受けず、`-state-dir`（`0700`）にノードの状態だけを残す。同じ state dir を 2 つのプロセスで使わない（ロックを取れなければ終わる）
-- **分けられるのは tailnet のノードまで**: 同じ macOS ユーザーのプロセスは、この中継と state dir を使って `duet` として書ける（`room.json` に直接触れるのと同じ範囲）。それも分けたいなら、state dir を別の macOS ユーザーに持たせる
+- 中継に `--proxy` / `--tailscale-socket` / `--require-tag` を渡す。送る前に `tailscale --socket <sock> status --json` を読み、ノードが動いていて求めたタグが付いていなければ、何も送らずに終わる（人のログインで入ったノードを使わない）。プロキシ越しでは TLS を Serve まで通しで張る（`https://` だけ）
+- 2 つ目の tailscaled は `--tun=userspace-networking`（TUN を作らない・root が要らない）で、外への口は `127.0.0.1` の HTTP プロキシだけ。人の Tailscale（GUI のアプリ）とは状態もソケットも UDP ポートも分ける。雛形は `feed/mcp/duet/agent-duet.tailscaled.plist`
+- **分けられるのは tailnet のノードまで**: このマシンの同じユーザーのプロセスは、プロキシのポート（`127.0.0.1:18765`）を通して `duet` として書ける（`room.json` に直接触れるのと同じ範囲）。渡るのはそのタグの grant（ルームの 4 つ）だけ
+- `tailscale` / `tailscaled` は Homebrew の `tailscale`（GUI のアプリの CLI は `--socket` を見ない）。`brew services start tailscale` はしない（root の tailscaled が人のノードとして動く）
 
 手順（`duet` の例。鍵と ACL に触る手順は人が行う）:
 
 1. **ACL**: `tag:agent-duet` を `tagOwners` に置き、上の grant（`"src": ["tag:agent-duet"]`、`"tools": ["room"]`、`"room_as": "duet"`）を書く。ほかの grant が全部許可でなければ、このタグから SAI のマシンへの `tcp:443`（Serve）だけを通す grant も足す
-2. **作る**: `cd feed/mcp/tsnet-relay && go build -o ~/.local/bin/sai-tsnet-relay .`（Go は `go.mod` の版以上）
-3. **ノードを入れる（初回だけ）**: 管理画面で `tag:agent-duet` 付きの使い捨て（Reusable を切る）の鍵を作り、鍵を履歴に残さない形で 1 回だけ起動する。stdin が閉じているので、繋がってタグを確かめたら終わる
+2. **2 つ目の tailscaled を常駐させる**:
 
    ```
-   read -rs TS_AUTHKEY && export TS_AUTHKEY
-   ~/.local/bin/sai-tsnet-relay -hostname agent-duet -require-tag tag:agent-duet \
-     -state-dir "$HOME/Library/Application Support/sai-tsnet-relay/agent-duet" \
-     -target https://<SAI のマシン>.<tailnet>.ts.net/mcp </dev/null
-   unset TS_AUTHKEY
+   brew install tailscale
+   mkdir -m 700 -p ~/.sai-agent-duet
+   sed -e "s#__HOME__#$HOME#g" -e "s#__TAILSCALED__#$(brew --prefix)/bin/tailscaled#g" \
+     feed/mcp/duet/agent-duet.tailscaled.plist > ~/Library/LaunchAgents/dev.sai.agent-duet.tailscaled.plist
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.sai.agent-duet.tailscaled.plist
    ```
 
-   「agent-duet（tag:agent-duet）として繋がりました」が出れば入っている。SAI のマシンで `tailscale whois --json <agent-duet の IPv4>` と IPv6 の両方を引き、`room_as` が `duet` の capability が出ることを確かめる
-4. **エージェント側（Claude Code）**: 人の `~/.claude` の MCP・フック・スキルを持ち込まないよう、専用の設定ディレクトリを使う。`feed/mcp/tsnet-relay/duet/settings.json` はルームの 4 つのツールだけを許し、ファイル・コマンド・Web を断る
+3. **ノードを入れる（初回だけ）**: 管理画面で `tag:agent-duet` 付きの使い捨て（Reusable を切る）の鍵を作り、鍵を画面にも履歴にも残さない形で渡す
+
+   ```
+   read -rs k && printf %s "$k" | $(brew --prefix)/bin/tailscale --socket ~/.sai-agent-duet/tailscaled.sock \
+     up --auth-key=file:/dev/stdin --advertise-tags=tag:agent-duet --hostname=agent-duet; unset k
+   $(brew --prefix)/bin/tailscale --socket ~/.sai-agent-duet/tailscaled.sock status --json | grep -A2 '"Tags"'
+   ```
+
+   `tag:agent-duet` が出れば入っている。SAI のマシンで `tailscale whois --json <agent-duet の IPv4>` と IPv6 の両方を引き、`room_as` が `duet` の capability が出ることを確かめる
+4. **エージェント側（Claude Code）**: 人の `~/.claude` の MCP・フック・スキルを持ち込まないよう、専用の設定ディレクトリを使う。`feed/mcp/duet/settings.json` はルームの 4 つのツールだけを許し、ファイル・コマンド・Web を断る
 
    ```
    mkdir -p ~/.claude-duet ~/duet-room
-   cp feed/mcp/tsnet-relay/duet/settings.json ~/.claude-duet/settings.json
-   cp feed/mcp/tsnet-relay/duet/room-CLAUDE.md ~/duet-room/CLAUDE.md
-   CLAUDE_CONFIG_DIR=~/.claude-duet claude mcp add --scope user sai-duet -- ~/.local/bin/sai-tsnet-relay \
-     -hostname agent-duet -require-tag tag:agent-duet \
-     -state-dir "$HOME/Library/Application Support/sai-tsnet-relay/agent-duet" \
-     -target https://<SAI のマシン>.<tailnet>.ts.net/mcp
+   cp feed/mcp/duet/settings.json ~/.claude-duet/settings.json
+   cp feed/mcp/duet/room-CLAUDE.md ~/duet-room/CLAUDE.md
+   CLAUDE_CONFIG_DIR=~/.claude-duet claude mcp add --scope user sai-duet -- node "$PWD/feed/mcp/sai-mcp.mjs" \
+     --proxy http://127.0.0.1:18765 --tailscale-socket ~/.sai-agent-duet/tailscaled.sock \
+     --require-tag tag:agent-duet --tailscale-bin "$(brew --prefix)/bin/tailscale" \
+     https://<SAI のマシン>.<tailnet>.ts.net/mcp
    ```
 
    そのあと `cd ~/duet-room && CLAUDE_CONFIG_DIR=~/.claude-duet claude` で一度ログインし（Claude Duet と同じアカウント）、tmux の中で `CLAUDE_CONFIG_DIR=~/.claude-duet claude remote-control` を常駐させる。Claude Duet はこのセッションに頼んでルームを読み書きする

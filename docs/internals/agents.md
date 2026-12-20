@@ -273,9 +273,11 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 
 ### 中継（`feed/mcp/sai-mcp.mjs`）
 
-- 呼ぶ側のマシンに置く stdio の中継。依存ゼロ・Node 18+。URL を 1 つ引数に取り、stdin の JSON-RPC を `/mcp` に POST して応答を stdout に書くだけ。
+- 呼ぶ側のマシンに置く stdio の中継。依存ゼロ・Node 18.3+（`parseArgs`）。URL を 1 つ引数に取り、stdin の JSON-RPC を `/mcp` に POST して応答を stdout に書くだけ。
 - `initialize` で決まった版と `Mcp-Session-Id` を以後に付け、SSE の応答も読める。ツールも認可も SAI 側が決める。
+- **プロキシ越し**（`--proxy` / `--tailscale-socket` / `--require-tag`。同じマシンのエージェントを 2 つ目の tailscaled の端末として繋ぐ。手順は docs/tailnet.md）: `parseOptions()` が 3 つ揃っていること・タグが `tag:` で始まること・プロキシがループバックの `http://` であること・URL が `https://` であることを見る。`main()` は送る前に `checkNodeTag()`（`tailscale --socket <sock> status --json` の `BackendState` と `Self.Tags`）で、動いていてタグが付いているときだけ進む。動いている間も `guardedFetch()` が送るたびに確かめ直す（remote-control の子として何日も動くので、途中でノードが人のログインで入れ直されても送らない）。送るのは `proxyFetch()`（`openTunnel()` で CONNECT → `tls.connect` を Serve の名前で → `https.request` の `createConnection`。1 要求 1 トンネルで `Connection: close`）。プロキシを渡さないときは今までどおり素の `fetch`
+- 雛形は `feed/mcp/duet/`（`agent-duet.tailscaled.plist` = 2 つ目の tailscaled の LaunchAgent、`settings.json` = Claude Code の `CLAUDE_CONFIG_DIR` に置く設定でルームの 4 つだけ許可、`room-CLAUDE.md` = 作業フォルダの `CLAUDE.md` にする文。リポジトリの中では `CLAUDE.md` の名前にしない）
 
 ### テスト
 
-- `server/mcp/mcp.test.ts`（whois を差し替えた本物の `createApp`）と `server/mcp/bridge.test.ts`（中継を子プロセスで立てる）。
+- `server/mcp/mcp.test.ts`（whois を差し替えた本物の `createApp`）と `server/mcp/bridge.test.ts`（中継を子プロセスで立てる）。プロキシ越しは `server/mcp/bridgeProxy.test.ts`（偽の `tailscale`・偽の CONNECT プロキシ・`openssl` で作る自己署名の HTTPS の `/mcp`）。

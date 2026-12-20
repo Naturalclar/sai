@@ -41,7 +41,7 @@ claude mcp add --transport http sai https://<SAI のマシン>.<tailnet>.ts.net/
 codex mcp add sai --url https://<SAI のマシン>.<tailnet>.ts.net/mcp
 ```
 
-stdio しか置けない環境では、中継の `feed/mcp/sai-mcp.mjs`（依存ゼロ、Node 18+）をそのマシンに 1 ファイルだけ置く。受けた JSON-RPC を `/mcp` に POST して返すだけで、ツールも認可も SAI 側が決める:
+stdio しか置けない環境では、中継の `feed/mcp/sai-mcp.mjs`（依存ゼロ、Node 18.3+）をそのマシンに 1 ファイルだけ置く。受けた JSON-RPC を `/mcp` に POST して返すだけで、ツールも認可も SAI 側が決める:
 
 ```
 claude mcp add sai -- node /path/to/sai-mcp.mjs https://<SAI のマシン>.<tailnet>.ts.net/mcp
@@ -143,6 +143,52 @@ grants の例（tailnet の管理画面の Access controls）:
 - 新しく繋ぐエージェントの端末は**タグを付けて**、`src` をそのタグにするのがよい（タグ付きの端末は画面・REST が全部 401 で、渡るのは grant に書いたツールだけ。人のログインのままの端末は `read` / `draft` の既定も付く）
 - 1 つの端末に名前が 2 つ当たったら、どちらも選ばずに断る
 - `room` は `read` にも `send` にも含まれない。**このマシンの中（ループバック）からは使えない**（手元のセッションが読めると、外のエージェントの文がそのままセッションに入るため）
+
+### 同じマシンのエージェントを別の端末として入れる（2 つ目の tailscaled）
+
+SAI と同じマシンで動くエージェント（Claude Duet を動かす Claude Code など）は、そのままだとループバックか人のログインの端末として届き、ルームに `duet` として入れない。そのエージェント専用の **2 つ目の tailscaled**（userspace、タグ付き。例: `agent-duet`、`tag:agent-duet`）を立て、中継（`feed/mcp/sai-mcp.mjs`）をその HTTP プロキシ越しに送らせる。SAI はいつもの whois でタグ付きの端末と見て、そのタグの grant だけを渡すので、**SAI のサーバの変更は要らない**。
+
+- 中継に `--proxy` / `--tailscale-socket` / `--require-tag` を渡す。送る前に `tailscale --socket <sock> status --json` を読み、ノードが動いていて求めたタグが付いていなければ、何も送らずに終わる（人のログインで入ったノードを使わない）。動いている間も送るたびに確かめ直し、外れていればその要求はエラーで返す。プロキシ越しでは TLS を Serve まで通しで張る（`https://` だけ）
+- 2 つ目の tailscaled は `--tun=userspace-networking`（TUN を作らない・root が要らない）で、外への口は `127.0.0.1` の HTTP プロキシだけ。人の Tailscale（GUI のアプリ）とは状態もソケットも UDP ポートも分ける。雛形は `feed/mcp/duet/agent-duet.tailscaled.plist`
+- **分けられるのは tailnet のノードまで**: このマシンの同じユーザーのプロセスは、プロキシのポート（`127.0.0.1:18765`）を通して `duet` として書ける（`room.json` に直接触れるのと同じ範囲）。渡るのはそのタグの grant（ルームの 4 つ）だけ
+- `tailscale` / `tailscaled` は Homebrew の `tailscale`（GUI のアプリの CLI は `--socket` を見ない）。`brew services start tailscale` はしない（root の tailscaled が人のノードとして動く）
+
+手順（`duet` の例。鍵と ACL に触る手順は人が行う）:
+
+1. **ACL**: `tag:agent-duet` を `tagOwners` に置き、上の grant（`"src": ["tag:agent-duet"]`、`"tools": ["room"]`、`"room_as": "duet"`）を書く。ほかの grant が全部許可でなければ、このタグから SAI のマシンへの `tcp:443`（Serve）だけを通す grant も足す
+2. **2 つ目の tailscaled を常駐させる**:
+
+   ```
+   brew install tailscale
+   mkdir -m 700 -p ~/.sai-agent-duet
+   sed -e "s#__HOME__#$HOME#g" -e "s#__TAILSCALED__#$(brew --prefix)/bin/tailscaled#g" \
+     feed/mcp/duet/agent-duet.tailscaled.plist > ~/Library/LaunchAgents/dev.sai.agent-duet.tailscaled.plist
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.sai.agent-duet.tailscaled.plist
+   ```
+
+3. **ノードを入れる（初回だけ）**: 管理画面で `tag:agent-duet` 付きの使い捨て（Reusable を切る）の鍵を作り、鍵を画面にも履歴にも残さない形で渡す
+
+   ```
+   read -rs k && printf %s "$k" | $(brew --prefix)/bin/tailscale --socket ~/.sai-agent-duet/tailscaled.sock \
+     up --auth-key=file:/dev/stdin --advertise-tags=tag:agent-duet --hostname=agent-duet; unset k
+   $(brew --prefix)/bin/tailscale --socket ~/.sai-agent-duet/tailscaled.sock status --json | grep -A2 '"Tags"'
+   ```
+
+   `tag:agent-duet` が出れば入っている。SAI のマシンで `tailscale whois --json <agent-duet の IPv4>` と IPv6 の両方を引き、`room_as` が `duet` の capability が出ることを確かめる
+4. **エージェント側（Claude Code）**: 人の `~/.claude` の MCP・フック・スキルを持ち込まないよう、専用の設定ディレクトリを使う。`feed/mcp/duet/settings.json` はルームの 4 つのツールだけを許し、ファイル・コマンド・Web を断る
+
+   ```
+   mkdir -p ~/.claude-duet ~/duet-room
+   cp feed/mcp/duet/settings.json ~/.claude-duet/settings.json
+   cp feed/mcp/duet/room-CLAUDE.md ~/duet-room/CLAUDE.md
+   CLAUDE_CONFIG_DIR=~/.claude-duet claude mcp add --scope user sai-duet -- node "$PWD/feed/mcp/sai-mcp.mjs" \
+     --proxy http://127.0.0.1:18765 --tailscale-socket ~/.sai-agent-duet/tailscaled.sock \
+     --require-tag tag:agent-duet --tailscale-bin "$(brew --prefix)/bin/tailscale" \
+     https://<SAI のマシン>.<tailnet>.ts.net/mcp
+   ```
+
+   そのあと `cd ~/duet-room && CLAUDE_CONFIG_DIR=~/.claude-duet claude` で一度ログインし（Claude Duet と同じアカウント）、tmux の中で `CLAUDE_CONFIG_DIR=~/.claude-duet claude remote-control` を常駐させる。Claude Duet はこのセッションに頼んでルームを読み書きする
+5. **確かめる**: そのセッションで `sai_room_threads` を呼び、返る `you` が `duet` なら繋がっている。`tools/list` にルームの 4 つ以外が出たら grant が広すぎる
 
 ### 送るときの決まり
 

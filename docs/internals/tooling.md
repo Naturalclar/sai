@@ -52,7 +52,7 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 
 - 応答の道で起こしている子プロセス（`ps` / `tmux` / `lsof` / `claude agents` / `gh` / `git`）を、口ごと・コマンドごとに数える preload。サーバのコードは触らず `node --import ./scripts/count-spawns.mjs server/main.ts --port <8787 以外>` で起こす。
 - 数えるのは回数・起こす呼び出しそのものの時間（`posix_spawn` はイベントループの上で同期に走るので、その間サーバは全部止まる）・子が終わるまでの時間、それと口ごとの応答の時間。0.5 秒ごとに `SPAWN_COUNT_OUT`（既定 `/tmp/spawn-count.json`）に書き、`kill -USR2 <pid>` で数え直す。
-- **本物の `~/.agent-feed` では回さない**。`AGENT_FEED_DIR` を一時ディレクトリにして日付の `*.jsonl` だけを写す（`replying.json`・預かり・`settings.json` は写さない。返信が二重に走る・本物の子を終わらせる・一言の `claude -p` が走るため）。`JEV_API_KEY` も渡さない。
+- **本物の `~/.agent-feed` では回さない**。`AGENT_FEED_DIR` を一時ディレクトリにして日付の `*.jsonl` だけを写す（`replying.json`・預かり・`settings.json` は写さない。返信が二重に走る・本物の子を終わらせる・一言の `claude -p` が走るため）。`JEV_API_KEY` とルームの起こし（`SAI_ROOM_WAKE_*`）も渡さない。
 - **口ごとの内訳は目安**。口は「その子を起こす走査を最初に始めた要求」に付く（`AsyncLocalStorage`）。走査は要求をまたいで 1 本に絞ってあるので、一覧と詳細が同時に来ると先に着いた方に全部付く。要求の中で始めたタイマーから後で起きた子も、その口に付く。**前後を比べるときは口ごとではなく合計で見る**。
 
 
@@ -157,6 +157,7 @@ python3 -m unittest feed.test_record -k synth
   - `SAI_PORT`: `web/vite.config.ts` の `/api` の proxy 先もこれ（判定は `shared/port.ts`。`--port` は Vite から見えない）。
   - `AGENT_FEED_HOST`: 既定は `gethostname()` / `os.hostname()` の短い形。record.py は行の `host` に載せ（合成セッションもこれで割る。設定したときだけ書き込み先が `YYYY-MM-DD.<host>.jsonl` になる。#113）、サーバは `server/host.ts` の `selfHost()` で自分の名前にして応答の `host` に載せる（行の `host` と違えば「別のマシン」= 返信不可。#114）。
   - `JEV_API_KEY`: 読むのは `server/main.ts` の `jevFromEnv()` だけ（`createApp` の既定は送らない。#491）。`settings.json` の `jev` で切れる。
+  - `SAI_ROOM_WAKE_<名前>_URL` / `SAI_ROOM_WAKE_<名前>_KEY`: 読むのは `server/main.ts` の `roomWakeFromEnv()` だけ（`createApp` の既定は送らない）。両方揃った HTTPS の送り先にだけ合図を送る。
   - `SAI_DIGEST_URL` / `SAI_DIGEST_API_KEY`: 口が `openai` のときの base URL（既定 `http://127.0.0.1:11434/v1`）と鍵。入切・口・モデルは `settings.json`。
   - `SAI_CLAUDE_ARGS` / `SAI_CODEX_ARGS` / `SAI_OPENCODE_ARGS`: シェル風に割る（`server/reply/runner.ts` の `splitArgs()`）。Claude は先頭に置く（`--allowedTools` は可変長で、後ろだと本文を飲む）。`SAI_CODEX_APP_SERVER_ARGS` は `codex app-server --stdio` の引数。
   - `SAI_TERMINAL` / `SAI_APPROVE` / `SAI_CODEX_APP_SERVER` / `SAI_OPENCODE_SERVER` / `SAI_CLAUDE_AGENTS`（#418） / `SAI_GH`: どれも `0` で経路を切る。`SAI_OPENCODE_SERVER=0` は `opencode run -s` に戻す（#382）。`SAI_APPROVE=0` は `--permission-prompt-tool` の配線を付けない。`SAI_GH` が叩く形は `gh pr view` / `gh pr list` / `gh pr diff` / `gh api user` / `gh api -X GET …/pulls/<番号>/comments`（#600）と、人が押したときの `gh api -X POST …/reviews`。

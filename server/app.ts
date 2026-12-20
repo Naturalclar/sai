@@ -130,6 +130,7 @@ import { DEFAULT_DIGEST_MODEL, DIGEST_FILE, DigestStore, createDigester, isTimeo
 import { FEEDBACK_FILE, FeedbackStore } from './digest/feedback.ts'
 import { ROOM_FILE, RoomStore } from './room/room.ts'
 import { createRoomRoutes, isRoomPath } from './room/roomRoutes.ts'
+import type { RoomWake } from './room/roomWake.ts'
 import { DIGEST_NOTE_MAX, isDigestFeedbackReason, isDigestUsageReason } from '../shared/digestFeedback.ts'
 import type { DigestFeedbackRequest, DigestFeedbackResponse } from '../shared/digestFeedback.ts'
 import { isDigestModel, isDigestProvider } from '../shared/digestSettings.ts'
@@ -632,6 +633,11 @@ export interface TerminalDeps {
    * （テストの預かりがタイマーで勝手に回らないように）
    */
   queueTickMs?: number
+  /**
+   * チャットルームの新着で外部エージェントを起こす口。**省略は「送らない」**。
+   * 環境の URL と鍵から組むのは `main.ts` だけ（既定で環境から組むと、鍵のあるマシンでテストが本物へ送ってしまう）
+   */
+  roomWake?: RoomWake | null
 }
 
 export function createApp(
@@ -1396,8 +1402,10 @@ export function createApp(
   const digestReady = (digester ? Promise.resolve() : settingsStore.get().then((s) => digest.configure(s))).then(() => digest.store.load())
   // 一言への「これは変」（#346）。溜めるだけで、読むのは人と手で走らせる物差しのスクリプト
   const feedback = new FeedbackStore(join(store.directory, FEEDBACK_FILE))
-  // エージェント同士のチャットルーム（#951）。書くのはこのサーバだけ。セッションには流さない・外には出さない
-  const room = new RoomStore(join(store.directory, ROOM_FILE))
+  // エージェント同士のチャットルーム（#951）。書くのはこのサーバだけ。セッションには流さない。
+  // 起こし（Webhook）は環境が揃ったときだけ。本文は送らず、失敗しても投稿は成功のまま
+  const roomWake = terminal.roomWake ?? null
+  const room = new RoomStore(join(store.directory, ROOM_FILE), Date.now, roomWake ? (message, state) => roomWake.note(message, state) : undefined)
 
   /** 一言の対象を探して列に積む。3 秒ごとの応答のついでに呼ぶので軽い（無効なら何もしない） */
   const scanDigest = async (days: number): Promise<void> => {
@@ -4508,6 +4516,7 @@ export function createApp(
     if (queueTimer) clearInterval(queueTimer)
     sweeper?.stop()
     codexDaemon?.stop()
+    roomWake?.stop()
   }
 
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {

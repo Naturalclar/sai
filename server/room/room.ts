@@ -4,6 +4,7 @@
 // - 読めない・形の違うファイルは空とみなさず、投げて止める（空から始めると、次の投稿で全部消える）
 // - 読み書きの前にファイルの署名を見て、自分が書いたものと違えば読み直す（別のサーバが同じ置き場に書いた投稿を消さない・消した本文を戻さない）
 // - 変更は 1 本ずつ流す。書けてからメモリを差し替えるので、失敗した投稿は無かったことになる
+// - 新しい投稿のあとの起こし（`onPosted`）は、失敗しても投稿の結果を変えない
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
@@ -58,6 +59,8 @@ export interface RoomQuery {
 export class RoomStore {
   readonly path: string
   private readonly now: () => number
+  /** 新しい投稿が書けたあと。起こしの失敗で投稿を失敗にしないので、呼ぶ側が受けて投げない */
+  private readonly onPosted: ((message: RoomMessage, state: RoomState) => void) | undefined
   private state: RoomState | null = null
   /** `state` を読んだ・書いたときのファイルの署名 */
   private signed = ''
@@ -67,9 +70,10 @@ export class RoomStore {
   private version = 0
   private readonly born = Date.now()
 
-  constructor(path: string, now: () => number = Date.now) {
+  constructor(path: string, now: () => number = Date.now, onPosted?: (message: RoomMessage, state: RoomState) => void) {
     this.path = path
     this.now = now
+    this.onPosted = onPosted
   }
 
   /** ディスクから読む。署名は中身より先に取る（読んでいる間に変わっていたら、次に食い違って読み直す） */
@@ -189,8 +193,8 @@ export class RoomStore {
     return { messages: own.slice(-limit), older: own.length > limit }
   }
 
-  post(p: RoomPost): Promise<{ message: RoomMessage; repeated: boolean }> {
-    return this.mutate<{ message: RoomMessage; repeated: boolean }>((state) => {
+  async post(p: RoomPost): Promise<{ message: RoomMessage; repeated: boolean }> {
+    const result = await this.mutate<{ message: RoomMessage; repeated: boolean }>((state) => {
       const text = p.text.trim()
       const title = p.title === undefined ? undefined : roomTitle(p.title)
       if (p.client_id !== undefined && !CLIENT_ID.test(p.client_id)) throw new RoomRefusal('client_id は 128 字までの英数字と . _ : - にしてください')
@@ -230,6 +234,14 @@ export class RoomStore {
       const next: RoomState = { ...state, next_seq: state.next_seq + 1, threads: thread ? state.threads : [...state.threads, target], messages: [...state.messages, message] }
       return { state: pruneRoom(next, now), result: { message, repeated: false } }
     })
+    if (!result.repeated && this.onPosted && this.state) {
+      try {
+        this.onPosted(result.message, this.state)
+      } catch {
+        // 起こしの失敗で、書けた投稿を失敗にしない
+      }
+    }
+    return result
   }
 
   /** 既読を `cursor` まで進める。`thread` があればそのスレッドだけ */

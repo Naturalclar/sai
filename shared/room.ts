@@ -232,11 +232,24 @@ export function roomThreads(state: RoomState, who: RoomAuthor): RoomThreadSummar
 /** `GET /api/room` の応答。`thread` を渡したときだけ `messages` が入る */
 export interface RoomResponse {
   rev: string
+  /** 投稿者のアイコンの URL。付けていない相手は無い（画面は頭文字を出す）。`human` は自分のアイコン（`/api/profile/icon`）と同じもの */
+  icons: Partial<Record<RoomAuthor, string>>
   threads: RoomThreadSummary[]
   /** 古い順。`thread` が無い・見つからなければ空 */
   messages: RoomMessage[]
   /** これより古い投稿がある */
   older: boolean
+}
+
+/** エージェントのアイコンを `IconStore` に置くときの鍵。セッションの鍵には必ず `@` が入り、自分は `me` なので、どちらとも重ならない */
+export const roomIconId = (agent: RoomAgent): string => `room:${agent}`
+/** 画面が `<img src>` に使う URL。version（ファイルの mtime）が変われば URL も変わる */
+export const roomIconUrl = (agent: RoomAgent, version: string): string => `/api/room/icons/${agent}?v=${encodeURIComponent(version)}`
+
+/** `PUT` / `DELETE /api/room/icons/<agent>` の応答。消したら `icon` は null */
+export interface RoomIconResponse {
+  agent: RoomAgent
+  icon: string | null
 }
 
 /** `POST /api/room` の body。`thread` が無ければ `title` で新しいスレッドを始める */

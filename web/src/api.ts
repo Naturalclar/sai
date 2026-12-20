@@ -67,7 +67,7 @@ import type {
 import { fetchByRev, RevCache } from './revCache.ts'
 import { sessionFileUrl } from '../../shared/files.ts'
 import type { DigestFeedbackReason, DigestFeedbackRequest, DigestFeedbackResponse, DigestUsageReason } from '../../shared/digestFeedback.ts'
-import type { RoomPostRequest, RoomPostResponse, RoomResponse } from '../../shared/room.ts'
+import type { RoomAgent, RoomIconResponse, RoomPostRequest, RoomPostResponse, RoomResponse } from '../../shared/room.ts'
 
 export type { Agent, FeedRow, TurnOutputResponse, TurnOutputSection, TurnStepsResponse, SessionSource, SessionSummary, SessionMeta, ManagerDraft, SessionsResponse, Facets, SessionFilters, FeedFilters, Replying, ReplyingMap, QueuedReply, ReplyQueue, ReplyQueueMap, ReplyQueueResponse, Loop, LoopMap, LoopRequest, Wait, WaitMap, CodexConfigFile, CodexConfigHold, AgentActivity, AgentActivityMessage, AgentStopResponse,Approval, ApprovalMap, ApprovalAnswer, TerminalDialog, Profile, PersonaId, SettingsResponse, SettingsRequest, ClaudeAuthCheckResponse, Viewer, SessionPermissionsResponse, SessionProgressResponse, ProgressStep, ProgressNote, SessionDiffResponse, SessionDiffSummaryResponse, GalleryResponse, GalleryItem, SearchResponse, SearchHit, DiffPr, DiffSection, DiffFileStat, PrSummary, PrRepo, PrsResponse, ReviewItem, ReviewSnapshotView, PrDetailResponse, PrBrief, PrBriefResponse, PrExplain, PrExplainResponse, PrComment, PrReviewRequest, PrReviewResponse, PrReviewEvent, AttachmentResponse, UsageResponse, UsageReportResponse, UsageReportRow, UsageSessionRow, UsageTotals, UsageWindow, CodexUsage, ClaudeUsage } from '../../shared/types.ts'
 
@@ -156,7 +156,7 @@ async function sendRaw<T>(method: 'POST' | 'PUT' | 'DELETE', url: string, body?:
 }
 
 /** アイコンの履歴（#465）を誰のために開くか。セッションか自分か */
-export type IconTarget = { kind: 'session'; id: string } | { kind: 'profile' }
+export type IconTarget = { kind: 'session'; id: string } | { kind: 'profile' } | { kind: 'room'; agent: RoomAgent }
 
 /**
  * クエリ文字列。配列は同じ名前を繰り返す。`projects` だけはサーバの受け口の名前 `project` に直す
@@ -297,11 +297,10 @@ export const api = {
     sendRaw<SessionIconResponse>('PUT', `/api/sessions/${encodeURIComponent(id)}/icon?days=${days}`, file),
   clearIcon: (id: string) => sendRaw<SessionIconResponse>('DELETE', `/api/sessions/${encodeURIComponent(id)}/icon`),
   /**
-   * 今まで使ったアイコン画像（#465）。`id` / `profile` を渡すと、いまのアイコンと同じ画像の鍵が `current` に載る。
+   * 今まで使ったアイコン画像（#465）。`query` は `iconHistoryQuery()`（だれのアイコンか）。いまのアイコンと同じ画像の鍵が `current` に載る。
    * 開いたときだけ取る（ポーリングには乗せない）
    */
-  iconHistory: (target: IconTarget) =>
-    getJSON<IconHistoryResponse>(`/api/icon-history?${target.kind === 'profile' ? 'profile=1' : `id=${encodeURIComponent(target.id)}`}`),
+  iconHistory: (query: string) => getJSON<IconHistoryResponse>(`/api/icon-history?${query}`),
   /** 履歴の画像をそのまま付ける。body は送らない（サーバが自分の置き場から読む） */
   setIconFromHistory: (id: string, key: string, days = 90) =>
     sendRaw<SessionIconResponse>('PUT', `/api/sessions/${encodeURIComponent(id)}/icon?days=${days}&history=${encodeURIComponent(key)}`),
@@ -330,6 +329,10 @@ export const api = {
   roomDelete: (id: string) => sendRaw<{ ok: true }>('DELETE', `/api/room/messages/${encodeURIComponent(id)}`),
   /** スレッドを題名ごと消す */
   roomDeleteThread: (thread: string) => sendRaw<{ ok: true }>('DELETE', `/api/room/threads/${encodeURIComponent(thread)}`),
+  /** ルームのエージェントのアイコン。人のアイコンは `setProfileIcon`（自分のアイコンと同じもの） */
+  setRoomIcon: (agent: RoomAgent, file: Blob) => sendRaw<RoomIconResponse>('PUT', `/api/room/icons/${agent}`, file),
+  setRoomIconFromHistory: (agent: RoomAgent, key: string) => sendRaw<RoomIconResponse>('PUT', `/api/room/icons/${agent}?history=${encodeURIComponent(key)}`),
+  clearRoomIcon: (agent: RoomAgent) => sendRaw<RoomIconResponse>('DELETE', `/api/room/icons/${agent}`),
   roomClose: (thread: string, closed: boolean) => sendJSON<{ ok: true }>('POST', `/api/room/threads/${encodeURIComponent(thread)}/close`, { closed }),
   /** GitHub に出ている PR（#524）。`fresh` のときだけサーバの覚えを捨てて gh で読み直す */
   prs: (fresh = false) => getJSON<PrsResponse>(`/api/prs${fresh ? '?fresh=1' : ''}`),

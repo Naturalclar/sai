@@ -9,6 +9,7 @@ import type { IconType } from '../shared/icon.ts'
 import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENTS_DIR, isImageAttachmentPath, QUEUE_IMAGE_NOTE, withAttachments } from '../shared/attachments.ts'
 import { isArchivedAt, mergeMeta, META_NAME_MAX } from '../shared/meta.ts'
 import { mergeProfile, PROFILE_ICON_ID, profileIconUrl } from '../shared/profile.ts'
+import { isRoomAgent, roomIconId } from '../shared/room.ts'
 import { isPersonaId } from '../shared/persona.ts'
 import { canSteer, claudeBackgroundConflict, replyBlockedReason, replyFailureText } from '../shared/reply.ts'
 import { compactPrompt } from '../shared/compact.ts'
@@ -94,6 +95,7 @@ import { clip, entityId, facets, filterSessions, firstLine, recentDates, recordV
 import { rowProject } from '../shared/project.ts'
 import { cleanProjects, matchesProjects } from '../shared/projectFilter.ts'
 import { ICONS_DIR, IconStore, iconKey } from './meta/icons.ts'
+import type { IconInfo } from './meta/icons.ts'
 import { historyKey, ICON_HISTORY_DIR, ICON_HISTORY_FILE, IconHistory, isHistoryKey } from './meta/iconHistory.ts'
 import { alwaysAllowPlan, ruleLabel } from '../shared/approvals.ts'
 import { APPROVAL_SUGGEST_AT, ruleCovered, rulesKey } from '../shared/approvalCounts.ts'
@@ -3850,9 +3852,6 @@ export function createApp(
   // ---- 新しいセッションの案（#892 の段階 1）: 中身は `server/reply/startRoutes.ts`。置くだけで、作って始めるのは人が押したときの今の道
   const { agentStart, startDraftAction } = createStartRoutes({ ...ctx, startDrafts, worktreeAddable: addWorktreeTo !== null })
 
-  // ---- エージェント同士のチャットルーム（#951）の画面の口: 中身は `server/room/roomRoutes.ts`。MCP の口は `server/mcp/roomTools.ts`
-  const { roomHttp } = createRoomRoutes({ json, error, readJson, isCrossOrigin, jsonByRev, room })
-
   // ---- tailnet から MCP で呼ぶ口（#312）: 中身は `server/mcp/mcpRoutes.ts`（#809）。状態の持ち主はここのまま
 
   /** tailnet から送った回数（呼んだ人ごと） */
@@ -4373,6 +4372,20 @@ export function createApp(
   }
   /** 置けた画像を履歴にも入れる（#465）。入れられなくてもアイコンは置けているので、失敗は黙る */
   const rememberIcon = (bytes: Uint8Array) => iconHistory.add(bytes).catch(() => '')
+  /** 読んだ画像を置いて履歴にも入れる。自分とルームのエージェント（固定の鍵）が使う。置けなければ応答を書いて null */
+  const storeIcon = async (req: IncomingMessage, res: ServerResponse, id: string, history: string | null): Promise<IconInfo | null> => {
+    const bytes = await iconBytes(req, res, history)
+    if (!bytes) return null
+    const { icon, error: reason } = await iconStore.put(id, bytes)
+    if (reason || !icon) {
+      error(res, 400, reason || '保存できませんでした')
+      return null
+    }
+    await rememberIcon(bytes)
+    return icon
+  }
+  // ---- エージェント同士のチャットルーム（#951）の画面の口: 中身は `server/room/roomRoutes.ts`。MCP の口は `server/mcp/roomTools.ts`
+  const { roomHttp } = createRoomRoutes({ json, error, readJson, isCrossOrigin, jsonByRev, room, iconStore, getIcon, storeIcon })
   const putIcon = async (req: IncomingMessage, res: ServerResponse, id: string, days: number, history: string | null) => {
     if (isCrossOrigin(req)) return error(res, 403, 'cross-origin request rejected')
     const bytes = await iconBytes(req, res, history)
@@ -4403,11 +4416,7 @@ export function createApp(
   /** PUT / DELETE /api/profile/icon。セッションのアイコンと同じ IconStore に固定の鍵で置く（窓の検査は無い） */
   const putProfileIcon = async (req: IncomingMessage, res: ServerResponse, history: string | null) => {
     if (isCrossOrigin(req)) return error(res, 403, 'cross-origin request rejected')
-    const bytes = await iconBytes(req, res, history)
-    if (!bytes) return
-    const { icon, error: reason } = await iconStore.put(PROFILE_ICON_ID, bytes)
-    if (reason || !icon) return error(res, 400, reason || '保存できませんでした')
-    await rememberIcon(bytes)
+    if (!(await storeIcon(req, res, PROFILE_ICON_ID, history))) return
     const payload: ProfileResponse = { profile: (await profileNow()).profile }
     return json(res, payload)
   }
@@ -4418,13 +4427,14 @@ export function createApp(
     return json(res, payload)
   }
   /**
-   * GET /api/icon-history（#465）。新しく使った順。`?id=` / `?profile=1` なら、いまのアイコンと同じ画像の鍵を `current` に。
+   * GET /api/icon-history（#465）。新しく使った順。`?id=` / `?profile=1` / `?room=<agent>` なら、いまのアイコンと同じ画像の鍵を `current` に。
    * 中身の sha1 で比べる（いまのアイコンは session-icons/ に別のコピーとして置いてあるので、ファイル名では分からない）
    */
   const getIconHistory = async (res: ServerResponse, q: URLSearchParams) => {
     const entries = await iconHistory.list()
     const payload: IconHistoryResponse = { items: entries.map((e) => ({ key: e.key, url: historyIconUrl(e.key, e.version), used_at: e.used_at })) }
-    const target = q.get('profile') === '1' ? PROFILE_ICON_ID : q.get('id')
+    const agent = q.get('room')
+    const target = q.get('profile') === '1' ? PROFILE_ICON_ID : isRoomAgent(agent) ? roomIconId(agent) : q.get('id')
     const icon = target ? await iconStore.get(target) : undefined
     if (icon) {
       try {

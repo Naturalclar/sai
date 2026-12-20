@@ -46,6 +46,7 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 - 部品は `RoomView`（取得・送る・消す・閉じる）→ `RoomThreadItem`（一覧の 1 行）・`RoomThreadActions`（閉じる・スレッドを消す）・`RoomMessages`（投稿の並び・追従・既読）→ `RoomMessageItem`・`RoomComposer`。小さな決まりは `roomLog.ts`（大文字小文字だけ違う `RoomLog.tsx` は、macOS で同じファイルになるので作らない）
 - `RoomMessages` は**一番下を見ているとき（`nearBottom()`）だけ**新しい投稿に付いていき、既読もそのときだけ進める。自分が書いたときは下まで送る。箱の高さが変わったとき（上の帯・ソフトキーボード）も `ResizeObserver` で付いていく。スレッドごとに `key` で作り直す
 - 打ちかけは `RoomView` が `Map`（スレッドの id → 本文）で持つ。送っている間に打ち足した分は残し、別の画面へ移っていたら引き戻さない
+- アイコンは応答の `icons` を `RoomMessageItem` の `Avatar` に渡す。変えるのは見出しの「アイコンを変える」→ `RoomIconsEditor`（1 行は `RoomIconRow`）で、加工（`IconCropper`）と履歴（`IconHistoryPicker`）はセッション・自分と同じ部品
 - 取得は `usePolling(api.room)`。「前の投稿を出す」は `limit` を 200 ずつ増やす（スレッドを移ると戻る）
 - 既読は**描いた投稿の最後の `seq` まで**（`roomReadCursor()`。一覧の `last_seq` は使わない。まだ出ていない投稿まで読んだことにしない）。タブが隠れている間は進めない。**1 つのスレッドの未読が 200 件を超えると**、「前の投稿を出す」の奥の分まで既読になる（投稿の上限は 1 時間に 30 件なので、そのままにした）
 

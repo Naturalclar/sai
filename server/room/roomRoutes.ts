@@ -1,15 +1,17 @@
-// チャットルーム（#951）の画面の口。読む・人が書く・既読・投稿を消す・スレッドを閉じる。
+// チャットルーム（#951）の画面の口。読む・人が書く・既読・投稿を消す・スレッドを閉じる・エージェントのアイコンを変える。
 //
 // - 書き込みは**同一オリジンのみ**（`isCrossOrigin()`）。加えて、**エージェントの端末（capability に `room` か `room_as` がある端末）からは断る**:
 //   エージェントの端末は人と同じログインで繋がるので、ここを開けると「人」として書ける（人の投稿は、エージェントだけで続く上限も戻す）
 // - セッション・cwd・ファイルには触らない。ターンも起こさない
 // - `createRoomRoutes(ctx)` は関数を作って返すだけ（`app.ts` を import しない。#807 の形）
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { ROOM_TEXT_MAX } from '../../shared/room.ts'
-import type { RoomPostRequest, RoomPostResponse, RoomResponse } from '../../shared/room.ts'
+import { PROFILE_ICON_ID, profileIconUrl } from '../../shared/profile.ts'
+import { isRoomAgent, ROOM_AGENTS, ROOM_TEXT_MAX, roomIconId, roomIconUrl } from '../../shared/room.ts'
+import type { RoomIconResponse, RoomPostRequest, RoomPostResponse, RoomResponse } from '../../shared/room.ts'
 import type { AppContext } from '../appContext.ts'
 import type { Identity } from '../auth.ts'
 import { isRoomDevice } from '../mcp/access.ts'
+import type { IconInfo, IconStore } from '../meta/icons.ts'
 import { RoomRefusal } from './room.ts'
 import type { RoomStore } from './room.ts'
 
@@ -22,14 +24,35 @@ const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 const MESSAGE_PATH = new RegExp(`^${ROOM_PATH}/messages/(${UUID})$`)
 const THREAD_PATH = new RegExp(`^${ROOM_PATH}/threads/(${UUID})$`)
 const CLOSE_PATH = new RegExp(`^${ROOM_PATH}/threads/(${UUID})/close$`)
+const ICON_PATH = new RegExp(`^${ROOM_PATH}/icons/([a-z]+)$`)
 /** 画面が 1 度に読む件数の既定と上限 */
 const TAIL_DEFAULT = 200
 const TAIL_MAX = 5000
 
+/** アイコンの仕組みはセッション・自分と同じもの（置き場・種類と大きさの検査・EXIF 落とし・履歴。`app.ts` が持つ） */
+export interface RoomIconDeps {
+  iconStore: IconStore
+  getIcon: (req: IncomingMessage, res: ServerResponse, id: string, version: string | null) => Promise<void>
+  /** body（`history` があれば履歴の画像）を置く。置けなければ応答を書いて null */
+  storeIcon: (req: IncomingMessage, res: ServerResponse, id: string, history: string | null) => Promise<IconInfo | null>
+}
+
 export function createRoomRoutes(
-  ctx: Pick<AppContext, 'json' | 'error' | 'readJson' | 'isCrossOrigin'> & { room: RoomStore; jsonByRev: (req: IncomingMessage, res: ServerResponse, payload: { rev: string }) => void },
+  ctx: Pick<AppContext, 'json' | 'error' | 'readJson' | 'isCrossOrigin'> & { room: RoomStore; jsonByRev: (req: IncomingMessage, res: ServerResponse, payload: { rev: string }) => void } & RoomIconDeps,
 ) {
-  const { json, error, readJson, isCrossOrigin, room, jsonByRev } = ctx
+  const { json, error, readJson, isCrossOrigin, room, jsonByRev, iconStore, getIcon, storeIcon } = ctx
+
+  /** 投稿者のアイコン。人は自分のアイコン（`me`）をそのまま使う */
+  const roomIcons = async (): Promise<RoomResponse['icons']> => {
+    const icons: RoomResponse['icons'] = {}
+    const [mine, ...agents] = await Promise.all([iconStore.get(PROFILE_ICON_ID), ...ROOM_AGENTS.map((a) => iconStore.get(roomIconId(a)))])
+    if (mine) icons.human = profileIconUrl(mine.version)
+    ROOM_AGENTS.forEach((a, i) => {
+      const icon = agents[i]
+      if (icon) icons[a] = roomIconUrl(a, icon.version)
+    })
+    return icons
+  }
 
   const getRoom = async (req: IncomingMessage, res: ServerResponse, q: URLSearchParams) => {
     const thread = q.get('thread') ?? ''
@@ -37,14 +60,28 @@ export function createRoomRoutes(
     const limit = Number.isSafeInteger(asked) && asked > 0 ? Math.min(asked, TAIL_MAX) : TAIL_DEFAULT
     // rev は読む前に取る（読んでいる間の投稿は、次の取り直しで必ず拾う）
     await room.current()
-    const rev = room.rev()
+    const icons = await roomIcons()
+    // アイコンを変えただけでも描き直す
+    const rev = `${room.rev()}|${Object.values(icons).join(',')}`
     const threads = await room.threads('human')
     const { messages, older } = thread ? await room.tail(thread, limit) : { messages: [], older: false }
-    const payload: RoomResponse = { rev, threads, messages, older }
+    const payload: RoomResponse = { rev, icons, threads, messages, older }
     return jsonByRev(req, res, payload)
   }
 
-  const write = async (req: IncomingMessage, res: ServerResponse, path: string, method: string) => {
+  const write = async (req: IncomingMessage, res: ServerResponse, path: string, method: string, q: URLSearchParams) => {
+    const agent = ICON_PATH.exec(path)?.[1]
+    if (agent !== undefined) {
+      if (!isRoomAgent(agent)) return error(res, 404, 'ルームにその名前のエージェントはいません')
+      if (method === 'DELETE') {
+        await iconStore.remove(roomIconId(agent))
+        return json(res, { agent, icon: null } satisfies RoomIconResponse)
+      }
+      if (method !== 'PUT') return error(res, 405, 'method not allowed')
+      const icon = await storeIcon(req, res, roomIconId(agent), q.get('history'))
+      if (!icon) return
+      return json(res, { agent, icon: roomIconUrl(agent, icon.version) } satisfies RoomIconResponse)
+    }
     const message = MESSAGE_PATH.exec(path)
     const whole = THREAD_PATH.exec(path)
     if (message || whole) {
@@ -82,10 +119,12 @@ export function createRoomRoutes(
 
   const roomHttp = async (req: IncomingMessage, res: ServerResponse, path: string, method: string, who: Identity, q: URLSearchParams) => {
     try {
+      const agent = ICON_PATH.exec(path)?.[1]
+      if ((method === 'GET' || method === 'HEAD') && isRoomAgent(agent)) return await getIcon(req, res, roomIconId(agent), q.get('v'))
       if (method === 'GET' || method === 'HEAD') return path === ROOM_PATH ? await getRoom(req, res, q) : error(res, 404, 'not found')
       if (isCrossOrigin(req)) return error(res, 403, 'cross-origin request rejected')
-      if (isRoomDevice(who)) return error(res, 403, 'エージェントの端末からは、人として書けません（/mcp の sai_room_post を使ってください）')
-      return await write(req, res, path, method)
+      if (isRoomDevice(who)) return error(res, 403, 'エージェントの端末からは、人として書く・変えることはできません（投稿は /mcp の sai_room_post を使ってください）')
+      return await write(req, res, path, method, q)
     } catch (err) {
       if (err instanceof RoomRefusal) return error(res, err.status, err.message)
       throw err

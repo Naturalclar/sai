@@ -8,14 +8,13 @@ import type { RoomAgent, RoomAuthor, RoomMessage, RoomState } from './room.ts'
 
 export type RoomWakeReason = 'human_post' | 'mention'
 
-/** Webhook に載せる合図。自由文の本文は入れない */
+/** Webhook に載せる合図。本文も題名も入れない（どちらも人が書いた・エージェントが書いた自由文） */
 export interface RoomWakePayload {
   event: 'room.wake'
   v: 1
   wake_id: string
   room_as: RoomAgent
   thread: string
-  title: string
   cursor: number
   reason: RoomWakeReason
   last_author: RoomAuthor

@@ -10,7 +10,7 @@ import { createServer } from 'node:http'
 import { createApp } from '../app.ts'
 import { FeedStore } from '../rows/store.ts'
 import { RoomStore } from './room.ts'
-import { ROOM_WAKE_TIMEOUT_MS, RoomWake, roomWakeFromEnv, roomWakeTargetsFromEnv, roomWakeUrl } from './roomWake.ts'
+import { ROOM_WAKE_TIMEOUT_MS, RoomWake, roomWakeFromEnv, roomWakeSetupFromEnv, roomWakeTargetsFromEnv, roomWakeUrl } from './roomWake.ts'
 import type { RoomWakeClock, RoomWakeTarget } from './roomWake.ts'
 
 const GROK: RoomWakeTarget = { roomAs: 'grokbot', url: 'https://hooks.example/grok', key: 'secret-key-value' }
@@ -68,6 +68,32 @@ test('roomWakeFromEnv: 揃っていなければ null。HTTPS 以外と片方だ�
   assert.deepEqual(targets.map((t) => t.roomAs).sort(), ['grokbot', 'muse'])
 })
 
+test('起動の控えは有効な名前だけ。片方だけ・HTTPS 以外は警告し、URL と鍵は書かない', () => {
+  const logs: string[] = []
+  assert.equal(roomWakeFromEnv({}, { log: (line) => logs.push(line) }), null)
+  assert.deepEqual(logs, [])
+  const setup = roomWakeSetupFromEnv({
+    SAI_ROOM_WAKE_GROKBOT_URL: 'https://hooks.example/secret-path',
+    SAI_ROOM_WAKE_GROKBOT_KEY: 'secret-key-value',
+    SAI_ROOM_WAKE_MUSE_URL: 'https://hooks.example/muse',
+    SAI_ROOM_WAKE_DOTS_URL: 'http://hooks.example/dots',
+    SAI_ROOM_WAKE_DOTS_KEY: 'dots-secret',
+  })
+  assert.deepEqual(setup.targets.map((t) => t.roomAs), ['grokbot'])
+  assert.ok(setup.notes.some((line) => line.includes('有効') && line.includes('grokbot')))
+  assert.ok(setup.notes.some((line) => line.includes('muse') && line.includes('片方')))
+  assert.ok(setup.notes.some((line) => line.includes('dots') && line.includes('HTTPS')))
+  assert.ok(setup.notes.every((line) => !line.includes('secret') && !line.includes('hooks.example') && !line.includes('https://') && !line.includes('http://')))
+  const started: string[] = []
+  const wake = roomWakeFromEnv(
+    { SAI_ROOM_WAKE_GROKBOT_URL: 'https://hooks.example/g', SAI_ROOM_WAKE_GROKBOT_KEY: 'k' },
+    { log: (line) => started.push(line) },
+  )
+  assert.ok(wake)
+  assert.deepEqual(started, ['ルームの起こしを有効にしました（grokbot）'])
+  wake?.stop()
+})
+
 test('人の投稿で合図だけ送り、本文・鍵・URL はログに出さない。リダイレクトは追わない', async () => {
   const { clock, advance } = fakeClock()
   const { calls, doFetch } = captureFetch()
@@ -89,7 +115,8 @@ test('人の投稿で合図だけ送り、本文・鍵・URL はログに出さ�
   assert.equal(body.v, 1)
   assert.equal(body.room_as, 'grokbot')
   assert.equal(body.thread, 't1')
-  assert.equal(body.title, '調べもの')
+  assert.equal('title' in body, false)
+  assert.equal(JSON.stringify(body).includes('調べもの'), false)
   assert.equal(body.reason, 'human_post')
   assert.equal(body.last_author, 'human')
   assert.equal(body.cursor, 1)
@@ -120,7 +147,7 @@ test('自分の投稿と、呼びかけの無いほかのエージェントの�
   wake.stop()
 })
 
-test('デバウンス中の投稿は 1 回にまとめ、同じスレッドはクールダウンが明けるまで待つ', async () => {
+test('人の投稿は同じスレッドでも、デバウンスのあとなら 5 分待たずに送る', async () => {
   const { clock, advance } = fakeClock()
   const { calls, doFetch } = captureFetch()
   const wake = new RoomWake([GROK], { fetch: doFetch, clock, debounceMs: 60_000, cooldownMs: 5 * 60_000, maxPerHour: 10 })
@@ -138,11 +165,32 @@ test('デバウンス中の投稿は 1 回にまとめ、同じスレッドは�
   assert.equal(calls.length, 1, 'デバウンス中はまだ送らない')
   await advance(30_000)
   await wake.settle()
-  assert.equal(calls.length, 1, '同じスレッドはクールダウン中')
+  assert.equal(calls.length, 2, '人の投稿は 5 分待たない')
+  assert.equal(JSON.parse(String(calls[1]!.init.body)).cursor, 2)
+  assert.equal(JSON.parse(String(calls[1]!.init.body)).reason, 'human_post')
+  wake.stop()
+})
+
+test('mention は同じスレッドの 5 分待ちが明けるまで送らない', async () => {
+  const { clock, advance } = fakeClock()
+  const { calls, doFetch } = captureFetch()
+  const wake = new RoomWake([GROK], { fetch: doFetch, clock, debounceMs: 0, cooldownMs: 5 * 60_000, maxPerHour: 10 })
+  const first = posted({ author: 'muse', via: 'mcp', text: '@grokbot 一度目' })
+  wake.note(first.message, first.state)
+  await advance(0)
+  await wake.settle()
+  assert.equal(calls.length, 1)
+  const second = posted({ seq: 2, id: 'm2', author: 'muse', via: 'mcp', text: '@grokbot 二度目' })
+  second.state.messages = [first.message, second.message]
+  second.state.next_seq = 3
+  wake.note(second.message, second.state)
+  await advance(60_000)
+  await wake.settle()
+  assert.equal(calls.length, 1, 'mention はクールダウン中')
   await advance(4 * 60_000)
   await wake.settle()
   assert.equal(calls.length, 2)
-  assert.equal(JSON.parse(String(calls[1]!.init.body)).cursor, 2)
+  assert.equal(JSON.parse(String(calls[1]!.init.body)).reason, 'mention')
   wake.stop()
 })
 
@@ -162,6 +210,30 @@ test('1 時間の上限を超えたら、枠が空くまで送らない', async 
   await advance(3600_000)
   await wake.settle()
   assert.equal(calls.length, 3)
+  wake.stop()
+})
+
+test('応答のあと body を捨て、送信の失敗は flush の外へ漏らさない', async () => {
+  const { clock, advance } = fakeClock()
+  let cancelled = 0
+  const doFetch = (async () => {
+    const res = new Response('{}', { status: 200 })
+    const body = res.body
+    if (body) {
+      const cancel = body.cancel.bind(body)
+      body.cancel = async (reason?: unknown) => {
+        cancelled++
+        return cancel(reason)
+      }
+    }
+    return res
+  }) as typeof fetch
+  const wake = new RoomWake([GROK], { fetch: doFetch, clock })
+  const { message, state } = posted()
+  wake.note(message, state)
+  await advance(0)
+  await wake.settle()
+  assert.equal(cancelled, 1)
   wake.stop()
 })
 

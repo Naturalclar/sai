@@ -2,10 +2,10 @@
 //
 // **ここが SAI から外へルームの合図を送る場所**。「SAI は外に出さない」の例外で、次で縛る:
 // - URL と鍵が揃ったエージェントだけ送る。環境から組むのは `main.ts` の `roomWakeFromEnv()` だけで、`createApp` の既定は送らない
-// - 送るのは合図（`room.wake`）だけで、投稿の本文は載せない。題名はスレッドの見出しまで
+// - 送るのは合図（`room.wake`）だけで、投稿の本文もスレッドの題名も載せない
 // - 送り先は設定した URL だけ。**リダイレクトは追わない**。HTTPS 以外は受けない
 // - URL・鍵・Authorization はログに出さない。送れなくてもルームの投稿は成功のまま
-// - 自分の投稿では起こさない。デバウンス・スレッドごとの待ち・1 時間の上限で連投を抑える
+// - 自分の投稿では起こさない。デバウンスと 1 時間の上限はどの理由でも見る。同じスレッドの 5 分待ちは `mention` だけ（人の投稿はライブの会話なので待たない）
 import { randomUUID } from 'node:crypto'
 import { ROOM_AGENTS } from '../../shared/room.ts'
 import type { RoomAgent, RoomMessage, RoomState } from '../../shared/room.ts'
@@ -41,7 +41,6 @@ export interface RoomWakeOptions {
 
 interface Pending {
   thread: string
-  title: string
   cursor: number
   reason: RoomWakeReason
   last_author: RoomMessage['author']
@@ -68,32 +67,47 @@ export function roomWakeUrl(raw: string): string | null {
   }
 }
 
-function pair(urlRaw: string | undefined, keyRaw: string | undefined, roomAs: RoomAgent): RoomWakeTarget | null {
-  const urlText = urlRaw?.trim() ?? ''
-  const key = keyRaw?.trim() ?? ''
-  if (!urlText && !key) return null
-  const url = urlText ? roomWakeUrl(urlText) : null
-  if (!url || !key) return null
-  return { roomAs, url, key }
-}
-
-/**
- * 環境変数から送る先を読む。1 つも揃っていなければ空。
- * 変数名は `docs.test.ts` が拾えるよう、ここに並べて書く
- */
-export function roomWakeTargetsFromEnv(env: NodeJS.ProcessEnv = process.env): RoomWakeTarget[] {
-  const rows: { roomAs: RoomAgent; url: string | undefined; key: string | undefined }[] = [
+function wakeEnvRows(env: NodeJS.ProcessEnv): { roomAs: RoomAgent; url: string | undefined; key: string | undefined }[] {
+  // 変数名は `docs.test.ts` が拾えるよう、ここに並べて書く
+  return [
     { roomAs: 'muse', url: env.SAI_ROOM_WAKE_MUSE_URL, key: env.SAI_ROOM_WAKE_MUSE_KEY },
     { roomAs: 'grokbot', url: env.SAI_ROOM_WAKE_GROKBOT_URL, key: env.SAI_ROOM_WAKE_GROKBOT_KEY },
     { roomAs: 'dots', url: env.SAI_ROOM_WAKE_DOTS_URL, key: env.SAI_ROOM_WAKE_DOTS_KEY },
     { roomAs: 'duet', url: env.SAI_ROOM_WAKE_DUET_URL, key: env.SAI_ROOM_WAKE_DUET_KEY },
   ]
+}
+
+/**
+ * 環境変数から送る先と、起動時に残す行を読む。
+ * 行にはエージェント名だけを書き、URL と鍵は入れない
+ */
+export function roomWakeSetupFromEnv(env: NodeJS.ProcessEnv = process.env): { targets: RoomWakeTarget[]; notes: string[] } {
   const known = new Set<string>(ROOM_AGENTS)
-  return rows.flatMap((row) => {
-    if (!known.has(row.roomAs)) return []
-    const target = pair(row.url, row.key, row.roomAs)
-    return target ? [target] : []
-  })
+  const targets: RoomWakeTarget[] = []
+  const notes: string[] = []
+  for (const row of wakeEnvRows(env)) {
+    if (!known.has(row.roomAs)) continue
+    const urlText = row.url?.trim() ?? ''
+    const key = row.key?.trim() ?? ''
+    if (!urlText && !key) continue
+    if (!urlText || !key) {
+      notes.push(`ルームの起こし（${row.roomAs}）: URL と鍵の片方だけが設定されているので送りません`)
+      continue
+    }
+    const url = roomWakeUrl(urlText)
+    if (!url) {
+      notes.push(`ルームの起こし（${row.roomAs}）: 送り先を受けられないので送りません（HTTPS 以外か、使えない形）`)
+      continue
+    }
+    targets.push({ roomAs: row.roomAs, url, key })
+  }
+  if (targets.length > 0) notes.unshift(`ルームの起こしを有効にしました（${targets.map((t) => t.roomAs).join('、')}）`)
+  return { targets, notes }
+}
+
+/** 環境変数から送る先を読む。1 つも揃っていなければ空 */
+export function roomWakeTargetsFromEnv(env: NodeJS.ProcessEnv = process.env): RoomWakeTarget[] {
+  return roomWakeSetupFromEnv(env).targets
 }
 
 export class RoomWake {
@@ -136,10 +150,8 @@ export class RoomWake {
       for (const roomAs of this.targets.keys()) {
         const reason = roomWakeAllowed(state, message, roomAs)
         if (!reason) continue
-        const thread = state.threads.find((t) => t.id === message.thread)
         this.pending.set(roomAs, {
           thread: message.thread,
-          title: thread?.title ?? '',
           cursor: message.seq,
           reason,
           last_author: message.author,
@@ -175,23 +187,28 @@ export class RoomWake {
     this.timers.get(roomAs)?.cancel()
     const pending = this.pending.get(roomAs)
     if (!pending || this.stopped) return
-    const delay = this.delayFor(roomAs, pending.thread)
+    const delay = this.delayFor(roomAs, pending)
     this.timers.set(
       roomAs,
       this.clock.schedule(() => {
         this.timers.delete(roomAs)
-        void this.flush(roomAs)
+        void this.flush(roomAs).catch(() => {
+          this.log(`ルームの起こし（${roomAs}）に失敗: 送れませんでした`)
+        })
       }, delay),
     )
   }
 
-  private delayFor(roomAs: RoomAgent, thread: string): number {
+  private delayFor(roomAs: RoomAgent, pending: Pending): number {
     const now = this.clock.now()
     let delay = 0
     const last = this.lastWake.get(roomAs)
     if (last !== undefined) delay = Math.max(delay, this.debounceMs - (now - last))
-    const threadLast = this.lastThread.get(`${roomAs}:${thread}`)
-    if (threadLast !== undefined) delay = Math.max(delay, this.cooldownMs - (now - threadLast))
+    // 人の投稿はライブの会話なので、同じスレッドの 5 分待ちは見ない。mention の連鎖だけ抑える
+    if (pending.reason !== 'human_post') {
+      const threadLast = this.lastThread.get(`${roomAs}:${pending.thread}`)
+      if (threadLast !== undefined) delay = Math.max(delay, this.cooldownMs - (now - threadLast))
+    }
     const stamps = (this.hour.get(roomAs) ?? []).filter((t) => now - t < HOUR_MS)
     this.hour.set(roomAs, stamps)
     if (stamps.length >= this.maxPerHour) delay = Math.max(delay, HOUR_MS - (now - stamps[0]!))
@@ -203,7 +220,7 @@ export class RoomWake {
     const pending = this.pending.get(roomAs)
     const target = this.targets.get(roomAs)
     if (!pending || !target) return
-    const wait = this.delayFor(roomAs, pending.thread)
+    const wait = this.delayFor(roomAs, pending)
     if (wait > 0) {
       this.arm(roomAs)
       return
@@ -220,7 +237,6 @@ export class RoomWake {
       wake_id: randomUUID(),
       room_as: roomAs,
       thread: pending.thread,
-      title: pending.title,
       cursor: pending.cursor,
       reason: pending.reason,
       last_author: pending.last_author,
@@ -236,6 +252,7 @@ export class RoomWake {
       })
       if (!res.ok) this.log(`ルームの起こし（${roomAs}、${pending.reason}）に失敗: HTTP ${res.status}`)
       else this.log(`ルームの起こし（${roomAs}、${pending.reason}）を送りました`)
+      await res.body?.cancel()
     } catch (err) {
       const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')
       this.log(`ルームの起こし（${roomAs}、${pending.reason}）に失敗: ${timedOut ? '時間切れ' : '送れませんでした'}`)
@@ -246,8 +263,9 @@ export class RoomWake {
   }
 }
 
-/** 送る先があれば RoomWake。無ければ null（何も送らない） */
+/** 送る先があれば RoomWake。無ければ null（何も送らない）。有効な名前と設定ミスは `opts.log` に残す（URL と鍵は書かない） */
 export function roomWakeFromEnv(env: NodeJS.ProcessEnv = process.env, opts: RoomWakeOptions = {}): RoomWake | null {
-  const targets = roomWakeTargetsFromEnv(env)
+  const { targets, notes } = roomWakeSetupFromEnv(env)
+  for (const line of notes) opts.log?.(line)
   return targets.length === 0 ? null : new RoomWake(targets, opts)
 }

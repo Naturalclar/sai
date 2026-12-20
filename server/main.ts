@@ -33,6 +33,7 @@ import { RealWorktreeAdder } from './git/worktreeAdd.ts'
 import { ClaudeLogin } from './local/claudeLogin.ts'
 import { allowRules, guardRules } from './approvals/permissions.ts'
 import { jevFromEnv } from './approvals/jev.ts'
+import { roomWakeFromEnv } from './room/roomWake.ts'
 import { CODEX_DAEMON_LOG, CodexDaemonClient, daemonSocketPath } from './reply/codexDaemon.ts'
 import { RealTmux, realPs } from './reply/terminal.ts'
 import { CodexConfigGuard } from './reply/codexConfigGuard.ts'
@@ -174,6 +175,10 @@ export function main(argv: string[]): void {
     tmux: new RealTmux(),
     ps: realPs,
     jev: jevFromEnv(),
+    // ルームの起こし。**環境の URL と鍵から組むのはここだけ**（createApp の既定は送らない）
+    roomWake: roomWakeFromEnv(process.env, {
+      log: (line) => void appendFile(join(feedDir, 'reply.log'), `--- ${new Date().toISOString()} ${line}\n`).catch(() => {}),
+    }),
     // 預かった返信を、画面を開いていなくても回しに行く（#949）。タイマーを立てるのはここだけ
     queueTickMs: QUEUE_TICK_MS,
     // フックの配線のずれ（#567）。~/.claude/settings.json を読むだけ（書き換えない）

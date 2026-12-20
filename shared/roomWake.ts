@@ -1,0 +1,49 @@
+// チャットルームの新着で外部エージェントを起こす合図。本文は載せず、誰を起こすかの判定だけをここに置く。
+//
+// - 投稿の本文は絞り込みにだけ使い、Webhook の中身には入れない（起きた側が /mcp で取りに来る）
+// - 自分の投稿では起こさない。消した投稿・閉じたスレッドでも起こさない
+// - 止まっているスレッドは、人の投稿で再開するときだけ起こす
+import { ROOM_AGENT_STREAK_MAX, roomAgentStreak } from './room.ts'
+import type { RoomAgent, RoomAuthor, RoomMessage, RoomState } from './room.ts'
+
+export type RoomWakeReason = 'human_post' | 'mention'
+
+/** Webhook に載せる合図。本文も題名も入れない（どちらも人が書いた・エージェントが書いた自由文） */
+export interface RoomWakePayload {
+  event: 'room.wake'
+  v: 1
+  wake_id: string
+  room_as: RoomAgent
+  thread: string
+  cursor: number
+  reason: RoomWakeReason
+  last_author: RoomAuthor
+  at: string
+}
+
+/** 本文に `@<room_as>` か `@all` があるか。前後が名前の続きなら呼びかけにしない */
+export function roomMentions(text: string, roomAs: RoomAgent): boolean {
+  const re = new RegExp(`(^|[^A-Za-z0-9_])@(?:${roomAs}|all)(?![A-Za-z0-9_])`, 'i')
+  return re.test(text)
+}
+
+/** この投稿でそのエージェントを起こす理由。起こさないなら null */
+export function roomWakeReason(message: RoomMessage, roomAs: RoomAgent): RoomWakeReason | null {
+  if (message.deleted_at || message.author === roomAs) return null
+  if (message.author === 'human') return 'human_post'
+  return roomMentions(message.text, roomAs) ? 'mention' : null
+}
+
+/**
+ * いまのルームの状態で、その投稿がエージェントを起こしてよいか。
+ * 閉じたスレッドと、人以外の投稿で止まっているスレッドは起こさない
+ */
+export function roomWakeAllowed(state: RoomState, message: RoomMessage, roomAs: RoomAgent): RoomWakeReason | null {
+  const reason = roomWakeReason(message, roomAs)
+  if (!reason) return null
+  const thread = state.threads.find((t) => t.id === message.thread)
+  if (!thread || thread.closed_at) return null
+  const paused = roomAgentStreak(state.messages, message.thread) >= ROOM_AGENT_STREAK_MAX
+  if (paused && message.author !== 'human') return null
+  return reason
+}

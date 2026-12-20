@@ -157,6 +157,7 @@ OpenCode (feed/opencode/sai.js) ─┘                           │
 - **セッション同士のメッセージ**: `/api/agent/*` は `Origin` 付きを断り `agent-token` を要る。MCP にはトークンの場所だけ渡す。停止は同一オリジン。相手で回っているターンは止めない。送れるのは同じ `project` と、**人が設定で許した組の先だけ**（#747。判定は `mayCross()` の 1 つ。組を変える道をエージェントの口・道具に足さない。別のリポジトリの相手について一覧に出すのは呼び名・エージェント・空きまで）。メッセージで起こすターンにだけ `--max-budget-usd` を付ける（#388。減らす側のフラグ。人の返信には付けない）。端末で開いている相手に打ち込めないメッセージは預かって止め、送り元と要対応に出す（#800。自動では別プロセスへ回さない。人の「続けて送る」の 1 回だけ回す。人の返信の経路は 409 のまま）。開いている Codex の打ちかけだけは、ターンが閉じていて追跡中の分が無い 1 通に限って `codex queue` で渡す（#838。返答を渡す「起こす」には使わない）。「空き」は `holdingOf()` の 1 か所で決め、着手の依頼は送る時点でそれを見る（#795。分からなければ空きにしない） → docs/internals/agents.md#セッション同士のメッセージ
 - **新しいセッションの案**（#892。`sai_start`）: エージェントが置けるのは案だけで、git もプロセスも起こさない（作って始めるのは人が押したときの `POST /api/workspaces` → `POST /api/sessions/new` だけ）。受けるのは名前（`worktreeNameRefusal()`）・エージェント・最初の指示で、パス・リポジトリ・ブランチ・base は受けない（置き場は置いたセッションの行の cwd から）。素通しのセッションからは置かせない（Auto mode からは置ける。判定は `modeRefusesStartDraft()` で、`modeSkipsRules()` とは分ける。#896） → docs/internals/agents.md#新しいセッションの案を置くsai_start892-の段階-1
 - **チャットルーム**（#951）: 投稿者はサーバが決める（MCP は capability の `room_as`、画面は人。引数で受けない）。`room` はループバックに出さず `read` / `send` に含めない。画面の口の書き込みはエージェントの端末（`isRoomDevice()`）から断る。ルームからターン・案・`sai_send`・一言・Jev に流さない。`room.json` は追記にしない・読めなければ上書きしない → docs/internals/agents.md#チャットルーム951
+- **ルームの起こし**: 「SAI は外に出さない」の 3 つ目の例外。`SAI_ROOM_WAKE_<名前>_URL` と `_KEY` が揃ったときだけ、合図の Webhook を送る。本文も題名も載せない。環境から組むのは `main.ts` だけで `createApp` の既定は送らない。人の投稿は同じスレッドの 5 分待ちを見ない。失敗しても投稿は成功のまま。URL・鍵はログに出さない → docs/internals/agents.md#チャットルーム951
 - **`/mcp`**: 許可は whois の capability だけで決める（Serve のヘッダは見ない）。ループバックと tailnet のユーザーの既定は `read` と `draft`（入力欄に案を置くだけ。ターンを起こさない）で、`send` は capability。`Origin` は必ず検査し `isCrossOrigin()` は使わない。許可を聞かないモード（Auto mode・素通し）のセッションには、capability の `unattended_projects` にリポジトリを書いたときだけ送る（#922。判定は `modeRefusesMcpSend()` の 1 つ。モードは `sai_start` と同じ 3 か所で見る）。ツール名を変えたらスキルと `.mcp.json` も直す → docs/internals/agents.md#tailnet-から-mcp-で呼ぶ口
 
 ### 差分・PR・メタ・未読・スキル
@@ -198,7 +199,7 @@ OpenCode (feed/opencode/sai.js) ─┘                           │
 - **セッションの 1 つだけ出す値は `latestValue()`（値のある一番新しい行）で取る。** `orderedUnique(...)` の最後は使わない。`session_source` は `synth` が 1 本でもあれば `synth`
 - `turns` と「返信が終わった」は `Stop`（`eventKind() === 'turn'`）の行だけで数える。`first_user_text` は毎行に載せる
 - 日付の切り方は `Asia/Tokyo` 固定（`record.py` の `tz()` と `shared/entity.ts` の `TIME_ZONE`）
-- **SAI は外に出さない。** `127.0.0.1` / `localhost` / `::1` 以外への bind は `main.ts` が拒否する。デプロイ・ホスティング・Slack への送信はしない。出してよいのは tailnet までで `tailscale serve` 経由だけ（bind は変えない、funnel は使わない）。**例外は 2 つだけ**: `JEV_API_KEY` を置いたときの許可の予想（#491。`settings.json` の `jev` で切れる）と、人が確認の画面で押したときの PR のレビューの投稿（#526）。外に問い合わせる `gh` は `server/git/` の決まった形だけ
+- **SAI は外に出さない。** `127.0.0.1` / `localhost` / `::1` 以外への bind は `main.ts` が拒否する。デプロイ・ホスティング・Slack への送信はしない。出してよいのは tailnet までで `tailscale serve` 経由だけ（bind は変えない、funnel は使わない）。**例外は 3 つだけ**: `JEV_API_KEY` を置いたときの許可の予想（#491。`settings.json` の `jev` で切れる）と、人が確認の画面で押したときの PR のレビューの投稿（#526）と、ルームの起こし（`SAI_ROOM_WAKE_<名前>_URL` と `_KEY` が揃ったときだけ。本文は送らない）。外に問い合わせる `gh` は `server/git/` の決まった形だけ
 - **Serve 越しの認証は whois で突き合わせる**（`server/auth.ts`）。ヘッダがどちらも無いものだけがループバック。タグ付きの端末は画面・REST は 401 で、capability を与えた `/mcp` だけ。「聞けなかった」と「居ない」を混ぜない → `docs/internals/auth.md`
 - **ブラウザから叩く書き込みの口は同一オリジンのみ**（`app.ts` の `isCrossOrigin()` を外さない）: 返信・新しいセッション・承認の答え・レビュー・一言の「変？」・既読・送信の停止など。**`cwd`・パス・ブランチはリクエストから受けず、セッションの行から取る**（新しいセッションも `from` の `cwd`）
 - **端末の経路（tmux）に新しい機能を足さない。新しい機能は SAI の経路（`-p` / app-server）に足す（#843）**
@@ -215,4 +216,4 @@ OpenCode (feed/opencode/sai.js) ─┘                           │
 - 利用者が設定しないもの（SAI が自分で付ける・エージェントが渡してくる）は表に載せず、`server/docs.test.ts` の `INTERNAL` と README の表の下の一文に足す
 - **実行ファイル（`claude` / `codex` / `opencode` / `tmux` / `git` / `gh` / `tailscale` / `sips`）はサーバの `PATH` から探す。** 差し替えの変数（`SAI_*_BIN`）は作らず、テストは偽物を引数で渡す
 - **記録側とサーバは同じ変数を見る**（`AGENT_FEED_DIR` / `AGENT_FEED_HOST`。片方だけ別の名前にすると自分のセッションが「別のマシン」になる）
-- 一言の送り先（`SAI_DIGEST_URL`）と鍵は環境変数だけ。Jev の鍵（`JEV_API_KEY`）を読むのは `server/main.ts` の `jevFromEnv()` だけ
+- 一言の送り先（`SAI_DIGEST_URL`）と鍵は環境変数だけ。Jev の鍵（`JEV_API_KEY`）を読むのは `server/main.ts` の `jevFromEnv()` だけ。ルームの起こしの URL と鍵を読むのは `server/main.ts` の `roomWakeFromEnv()` だけ

@@ -27,12 +27,15 @@ const connects: string[] = []
 const tunnels = new Set<Duplex>()
 const posts: { method?: string; session?: string }[] = []
 
-/** 偽の tailscale。`--socket <sock> status --json` にだけ、渡した JSON を返す */
-function fakeTailscale(name: string, status: object): string {
-  const path = join(dir, name)
-  writeFileSync(path, `#!/bin/sh\nif [ "$1" = "--socket" ] && [ "$2" = "${join(dir, 'sock')}" ] && [ "$3" = "status" ] && [ "$4" = "--json" ]; then\n  cat <<'JSON'\n${JSON.stringify(status)}\nJSON\n  exit 0\nfi\necho "unexpected: $*" >&2\nexit 3\n`)
-  chmodSync(path, 0o755)
-  return path
+/** 偽の tailscale。`--socket <sock> status --json` にだけ、そのときの status ファイルの中身を返す（途中で書き換えられる） */
+function fakeTailscale(name: string, status: object): { bin: string; setStatus: (s: object) => void } {
+  const bin = join(dir, name)
+  const file = join(dir, `${name}.json`)
+  const setStatus = (st: object) => writeFileSync(file, JSON.stringify(st))
+  setStatus(status)
+  writeFileSync(bin, `#!/bin/sh\nif [ "$1" = "--socket" ] && [ "$2" = "${join(dir, 'sock')}" ] && [ "$3" = "status" ] && [ "$4" = "--json" ]; then\n  cat "${file}"\n  exit 0\nfi\necho "unexpected: $*" >&2\nexit 3\n`)
+  chmodSync(bin, 0o755)
+  return { bin, setStatus }
 }
 
 before(async () => {
@@ -110,7 +113,7 @@ const proxyArgs = (bin: string) => ['--proxy', proxyUrl, '--tailscale-socket', j
 test('sai-mcp.mjs --proxy: タグ付きのノードなら、プロキシに CONNECT して TLS を Serve まで通しで張り、セッション ID も付けて送る', async () => {
   connects.length = 0
   posts.length = 0
-  const bin = fakeTailscale('ts-tagged', { BackendState: 'Running', Self: { Tags: ['tag:agent-duet'] } })
+  const { bin } = fakeTailscale('ts-tagged', { BackendState: 'Running', Self: { Tags: ['tag:agent-duet'] } })
   const { out, code, err } = await run(proxyArgs(bin), [
     { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
     { jsonrpc: '2.0', id: 2, method: 'tools/list' },
@@ -139,7 +142,7 @@ test('sai-mcp.mjs --proxy: ノードに求めたタグが無い・まだ動い�
   for (const [name, status, message] of cases) {
     posts.length = 0
     connects.length = 0
-    const bin = status ? fakeTailscale(name, status) : join(dir, 'no-such-tailscale')
+    const bin = status ? fakeTailscale(name, status).bin : join(dir, 'no-such-tailscale')
     const { out, code, err } = await run(proxyArgs(bin), [{ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }])
     assert.equal(code, 1, `${name}: ${err}`)
     assert.match(err, message, name)
@@ -154,6 +157,7 @@ test('sai-mcp.mjs --proxy: 3 つ揃わない・tag: で始まらない・この�
     ['--proxy', 'http://127.0.0.1:18765', TARGET],
     ['--proxy', 'http://127.0.0.1:18765', '--tailscale-socket', sock, '--require-tag', 'agent-duet', TARGET],
     ['--proxy', 'http://192.0.2.1:18765', '--tailscale-socket', sock, '--require-tag', 'tag:agent-duet', TARGET],
+    ['--proxy', 'http://[::1]:18765', '--tailscale-socket', sock, '--require-tag', 'tag:agent-duet', TARGET],
     ['--proxy', 'http://127.0.0.1:18765', '--tailscale-socket', sock, '--require-tag', 'tag:agent-duet', `http://${HOST}/mcp`],
   ]
   for (const args of bad) {
@@ -161,4 +165,42 @@ test('sai-mcp.mjs --proxy: 3 つ揃わない・tag: で始まらない・この�
     assert.equal(code, 2, args.join(' '))
     assert.match(err, /使い方/)
   }
+})
+
+test('sai-mcp.mjs --proxy: 動いている間にノードのタグが外れたら（人のログインで入れ直されたら）、その要求は送らずにエラーで返す', async () => {
+  connects.length = 0
+  posts.length = 0
+  const { bin, setStatus } = fakeTailscale('ts-relogin', { BackendState: 'Running', Self: { Tags: ['tag:agent-duet'] } })
+  const child = spawn(process.execPath, [BRIDGE, ...proxyArgs(bin)], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, NODE_EXTRA_CA_CERTS: join(dir, 'cert.pem') } })
+  let out = ''
+  let err = ''
+  child.stdout.on('data', (b: Buffer) => (out += b.toString('utf-8')))
+  child.stderr.on('data', (b: Buffer) => (err += b.toString('utf-8')))
+  const closed = new Promise<number | null>((resolve) => child.on('close', resolve))
+  const lineCount = (n: number) =>
+    new Promise<void>((resolve) => {
+      const t = setInterval(() => {
+        if (out.split('\n').filter(Boolean).length >= n || child.exitCode !== null) {
+          clearInterval(t)
+          resolve()
+        }
+      }, 10)
+    })
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }) + '\n')
+  await lineCount(1)
+  setStatus({ BackendState: 'Running', Self: { Tags: [] } })
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n')
+  await lineCount(2)
+  child.stdin.end()
+  assert.equal(await closed, 0, err)
+  const lines = out.split('\n').filter(Boolean).map((l) => JSON.parse(l) as { id: number; result?: unknown; error?: { message: string } })
+  assert.ok(lines[0]?.result, '最初はタグ付きなので送る')
+  assert.equal(lines[1]?.id, 2)
+  assert.match(lines[1]?.error?.message ?? '', /tag:agent-duet が付いていません/)
+  assert.deepEqual(
+    posts.map((p) => p.method),
+    ['initialize'],
+    'タグが外れたあとの要求は送らない',
+  )
+  assert.equal(connects.length, 1)
 })

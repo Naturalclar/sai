@@ -41,7 +41,7 @@ claude mcp add --transport http sai https://<SAI のマシン>.<tailnet>.ts.net/
 codex mcp add sai --url https://<SAI のマシン>.<tailnet>.ts.net/mcp
 ```
 
-stdio しか置けない環境では、中継の `feed/mcp/sai-mcp.mjs`（依存ゼロ、Node 18+）をそのマシンに 1 ファイルだけ置く。受けた JSON-RPC を `/mcp` に POST して返すだけで、ツールも認可も SAI 側が決める:
+stdio しか置けない環境では、中継の `feed/mcp/sai-mcp.mjs`（依存ゼロ、Node 18.3+）をそのマシンに 1 ファイルだけ置く。受けた JSON-RPC を `/mcp` に POST して返すだけで、ツールも認可も SAI 側が決める:
 
 ```
 claude mcp add sai -- node /path/to/sai-mcp.mjs https://<SAI のマシン>.<tailnet>.ts.net/mcp
@@ -148,7 +148,7 @@ grants の例（tailnet の管理画面の Access controls）:
 
 SAI と同じマシンで動くエージェント（Claude Duet を動かす Claude Code など）は、そのままだとループバックか人のログインの端末として届き、ルームに `duet` として入れない。そのエージェント専用の **2 つ目の tailscaled**（userspace、タグ付き。例: `agent-duet`、`tag:agent-duet`）を立て、中継（`feed/mcp/sai-mcp.mjs`）をその HTTP プロキシ越しに送らせる。SAI はいつもの whois でタグ付きの端末と見て、そのタグの grant だけを渡すので、**SAI のサーバの変更は要らない**。
 
-- 中継に `--proxy` / `--tailscale-socket` / `--require-tag` を渡す。送る前に `tailscale --socket <sock> status --json` を読み、ノードが動いていて求めたタグが付いていなければ、何も送らずに終わる（人のログインで入ったノードを使わない）。プロキシ越しでは TLS を Serve まで通しで張る（`https://` だけ）
+- 中継に `--proxy` / `--tailscale-socket` / `--require-tag` を渡す。送る前に `tailscale --socket <sock> status --json` を読み、ノードが動いていて求めたタグが付いていなければ、何も送らずに終わる（人のログインで入ったノードを使わない）。動いている間も送るたびに確かめ直し、外れていればその要求はエラーで返す。プロキシ越しでは TLS を Serve まで通しで張る（`https://` だけ）
 - 2 つ目の tailscaled は `--tun=userspace-networking`（TUN を作らない・root が要らない）で、外への口は `127.0.0.1` の HTTP プロキシだけ。人の Tailscale（GUI のアプリ）とは状態もソケットも UDP ポートも分ける。雛形は `feed/mcp/duet/agent-duet.tailscaled.plist`
 - **分けられるのは tailnet のノードまで**: このマシンの同じユーザーのプロセスは、プロキシのポート（`127.0.0.1:18765`）を通して `duet` として書ける（`room.json` に直接触れるのと同じ範囲）。渡るのはそのタグの grant（ルームの 4 つ）だけ
 - `tailscale` / `tailscaled` は Homebrew の `tailscale`（GUI のアプリの CLI は `--socket` を見ない）。`brew services start tailscale` はしない（root の tailscaled が人のノードとして動く）

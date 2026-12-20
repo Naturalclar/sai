@@ -5,7 +5,7 @@
 // **ツールの一覧も認可も SAI 側（`/mcp`）が決める**。ここは中継だけで、何も足さない・削らない
 // （呼ぶ側の端末の tailnet の身元で Serve を通るので、SAI はその端末に与えた capability でツールを絞る）。
 //
-// 依存ゼロ・Node 18+（fetch）。このファイル 1 つを呼ぶ側のマシンに置けばよい:
+// 依存ゼロ・Node 18.3+（fetch・parseArgs）。このファイル 1 つを呼ぶ側のマシンに置けばよい:
 //
 //   claude mcp add sai -- node /path/to/sai-mcp.mjs https://<SAI のマシン>.<tailnet>.ts.net/mcp
 //   codex mcp add sai -- node /path/to/sai-mcp.mjs https://<SAI のマシン>.<tailnet>.ts.net/mcp
@@ -20,7 +20,7 @@
 //     https://<SAI のマシン>.<tailnet>.ts.net/mcp
 //
 // このとき、2 つ目の tailscaled のノードに --require-tag のタグが付いていなければ、何も送らずに終わる
-// （人のログインで入ったノードを使わない）。
+// （人のログインで入ったノードを使わない）。動いている間も、送るたびに確かめ直す（あとからノードが入れ直されても送らない）。
 //
 // stdout は MCP の配線そのものなので、ログは stderr にだけ書く。
 import { execFile } from 'node:child_process'
@@ -215,6 +215,21 @@ export function checkNodeTag({ tailscaleBin, socket, requireTag }) {
   })
 }
 
+/**
+ * 送るたびにノードのタグを確かめ直してから送る fetch。中継は remote-control の子として何日も動くので、
+ * 途中でノードが入れ直されて（人のログインになって）もそのまま送らないようにする。確かめられなければ送らずに投げる
+ */
+export function guardedFetch(inner, check) {
+  return async (target, init) => {
+    const problem = await check()
+    if (problem) {
+      log(problem)
+      throw new Error(problem)
+    }
+    return inner(target, init)
+  }
+}
+
 const USAGE = [
   '使い方: node sai-mcp.mjs https://<SAI のマシン>.<tailnet>.ts.net/mcp',
   '   同じマシンのエージェントを別の端末として繋ぐとき:',
@@ -254,7 +269,7 @@ export function parseOptions(argv) {
   } catch {
     return { error: `--proxy が URL ではありません（${proxy}）` }
   }
-  if (p.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(p.hostname)) return { error: `--proxy はこのマシンの http://127.0.0.1:<port> にします（${proxy}）` }
+  if (p.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(p.hostname)) return { error: `--proxy はこのマシンの http://127.0.0.1:<port> にします（${proxy}）` }
   if (!target.startsWith('https://')) return { error: 'プロキシ越しでは https の URL にします（TLS を Serve まで通しで張るため）' }
   return { target, proxy, socket, requireTag, tailscaleBin: values['tailscale-bin'] || 'tailscale' }
 }
@@ -276,7 +291,7 @@ async function main() {
       process.exit(1)
     }
     log(`${opts.requireTag} のノードとして ${target} に送ります`)
-    fetchFn = proxyFetch(opts.proxy)
+    fetchFn = guardedFetch(proxyFetch(opts.proxy), () => checkNodeTag(opts))
   }
   const forward = createBridge(target, (msg) => process.stdout.write(JSON.stringify(msg) + '\n'), fetchFn)
   const inflight = new Set()

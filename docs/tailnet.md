@@ -144,6 +144,45 @@ grants の例（tailnet の管理画面の Access controls）:
 - 1 つの端末に名前が 2 つ当たったら、どちらも選ばずに断る
 - `room` は `read` にも `send` にも含まれない。**このマシンの中（ループバック）からは使えない**（手元のセッションが読めると、外のエージェントの文がそのままセッションに入るため）
 
+### 同じマシンのエージェントを別の端末として入れる（tsnet の中継）
+
+SAI と同じマシンで動くエージェント（Claude Duet を動かす Claude Code など）は、そのままだとループバックか人のログインの端末として届き、ルームに `duet` として入れない。`feed/mcp/tsnet-relay/`（Go、`sai-tsnet-relay`）は、そのエージェント専用の tailnet のノード（例: `agent-duet`、`tag:agent-duet`）を [tsnet](https://tailscale.com/kb/1244/tsnet) で立て、そのノードの身元で Serve の `/mcp` に POST する stdio の MCP サーバ。SAI はいつもの whois でタグ付きの端末と見て、そのタグの grant だけを渡すので、**SAI のサーバの変更は要らない**。
+
+- **stdio だけで話し、ポートを開けない**（ほかのプロセスやブラウザから叩かれる口を作らない）。起動するのはエージェントの MCP クライアント（Claude Code）で、デーモンは置かない
+- 繋がったノードに `-require-tag` のタグが付いていなければ、何も中継せずに終わる（人のログインで入ったノードを使わない）。ログイン用の URL も出さない
+- 鍵は最初の 1 回だけ環境変数 `TS_AUTHKEY` で渡す。中継は鍵を引数・ファイルで受けず、`-state-dir`（`0700`）にノードの状態だけを残す。同じ state dir を 2 つのプロセスで使わない（ロックを取れなければ終わる）
+- **分けられるのは tailnet のノードまで**: 同じ macOS ユーザーのプロセスは、この中継と state dir を使って `duet` として書ける（`room.json` に直接触れるのと同じ範囲）。それも分けたいなら、state dir を別の macOS ユーザーに持たせる
+
+手順（`duet` の例。鍵と ACL に触る手順は人が行う）:
+
+1. **ACL**: `tag:agent-duet` を `tagOwners` に置き、上の grant（`"src": ["tag:agent-duet"]`、`"tools": ["room"]`、`"room_as": "duet"`）を書く。ほかの grant が全部許可でなければ、このタグから SAI のマシンへの `tcp:443`（Serve）だけを通す grant も足す
+2. **作る**: `cd feed/mcp/tsnet-relay && go build -o ~/.local/bin/sai-tsnet-relay .`（Go は `go.mod` の版以上）
+3. **ノードを入れる（初回だけ）**: 管理画面で `tag:agent-duet` 付きの使い捨て（Reusable を切る）の鍵を作り、鍵を履歴に残さない形で 1 回だけ起動する。stdin が閉じているので、繋がってタグを確かめたら終わる
+
+   ```
+   read -rs TS_AUTHKEY && export TS_AUTHKEY
+   ~/.local/bin/sai-tsnet-relay -hostname agent-duet -require-tag tag:agent-duet \
+     -state-dir "$HOME/Library/Application Support/sai-tsnet-relay/agent-duet" \
+     -target https://<SAI のマシン>.<tailnet>.ts.net/mcp </dev/null
+   unset TS_AUTHKEY
+   ```
+
+   「agent-duet（tag:agent-duet）として繋がりました」が出れば入っている。SAI のマシンで `tailscale whois --json <agent-duet の IPv4>` と IPv6 の両方を引き、`room_as` が `duet` の capability が出ることを確かめる
+4. **エージェント側（Claude Code）**: 人の `~/.claude` の MCP・フック・スキルを持ち込まないよう、専用の設定ディレクトリを使う。`feed/mcp/tsnet-relay/duet/settings.json` はルームの 4 つのツールだけを許し、ファイル・コマンド・Web を断る
+
+   ```
+   mkdir -p ~/.claude-duet ~/duet-room
+   cp feed/mcp/tsnet-relay/duet/settings.json ~/.claude-duet/settings.json
+   cp feed/mcp/tsnet-relay/duet/room-CLAUDE.md ~/duet-room/CLAUDE.md
+   CLAUDE_CONFIG_DIR=~/.claude-duet claude mcp add --scope user sai-duet -- ~/.local/bin/sai-tsnet-relay \
+     -hostname agent-duet -require-tag tag:agent-duet \
+     -state-dir "$HOME/Library/Application Support/sai-tsnet-relay/agent-duet" \
+     -target https://<SAI のマシン>.<tailnet>.ts.net/mcp
+   ```
+
+   そのあと `cd ~/duet-room && CLAUDE_CONFIG_DIR=~/.claude-duet claude` で一度ログインし（Claude Duet と同じアカウント）、tmux の中で `CLAUDE_CONFIG_DIR=~/.claude-duet claude remote-control` を常駐させる。Claude Duet はこのセッションに頼んでルームを読み書きする
+5. **確かめる**: そのセッションで `sai_room_threads` を呼び、返る `you` が `duet` なら繋がっている。`tools/list` にルームの 4 つ以外が出たら grant が広すぎる
+
 ### 送るときの決まり
 
 `sai_send` は、SAI が起動したセッション同士のメッセージ（#310）と同じ仕組みに乗る。相手の入力には `【SAI】tailnet の「<ログイン名>」からのメッセージです（id: …）` の見出しが付き、相手のそのターンの最後の発言が `sai_wait` に返る。

@@ -12,3 +12,6 @@ __pycache__/
 # 末尾の / を付けない: シンボリックリンク（別の worktree の node_modules を指すもの）も無視する
 node_modules
 web/dist/
+
+# 中継をリポジトリの中で組んだときの実行ファイル（docs/tailnet.md の手順は ~/.local/bin に置く）
+feed/mcp/tsnet-relay/sai-tsnet-relay

@@ -276,6 +276,14 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 - 呼ぶ側のマシンに置く stdio の中継。依存ゼロ・Node 18+。URL を 1 つ引数に取り、stdin の JSON-RPC を `/mcp` に POST して応答を stdout に書くだけ。
 - `initialize` で決まった版と `Mcp-Session-Id` を以後に付け、SSE の応答も読める。ツールも認可も SAI 側が決める。
 
+### 同じマシンのエージェント用の中継（`feed/mcp/tsnet-relay/`）
+
+- Go の 1 つのコマンド（`sai-tsnet-relay`）。`main.go` が tsnet のノードを立て（`Hostname` / `Dir` / `AdvertiseTags`）、`Up()` のあとの `Self.Tags` に `-require-tag` が無ければ終わる。`bridge.go` の `Bridge.Forward()` が 1 行ずつ `/mcp` に POST し、`Mcp-Session-Id`・`MCP-Protocol-Version`・SSE・`{ error }` の扱いは `sai-mcp.mjs` と同じ。HTTP は tsnet の `HTTPClient()`（ノードの身元で Serve に届く）
+- ログは stderr だけ（stdout は MCP の配線）。tsnet の内部ログと標準の `log` は `-verbose` のときだけ出し、ログイン用の URL は出さない。state dir は `0700` にして、`lock_unix.go` の `flock` で 1 プロセスに限る
+- 鍵は tsnet が `TS_AUTHKEY` / `TS_AUTH_KEY` から読む（この中継のコードは鍵を扱わない）
+- Claude Code 用の雛形は `duet/settings.json`（`CLAUDE_CONFIG_DIR` に置く。ルームの 4 つだけ許可）と `duet/room-CLAUDE.md`（作業フォルダの `CLAUDE.md` にする）。リポジトリの中では `CLAUDE.md` の名前にしない（ディレクトリごとの `CLAUDE.md` を置かない決まり）
+- テストは `go test`（`bridge_test.go` は `httptest` の偽の `/mcp`、`main_test.go` は引数・タグ・ロック）。CI の `go` ジョブで回す。tailnet に実際に入る部分は手で確かめる（docs/tailnet.md の手順 3・5）
+
 ### テスト
 
 - `server/mcp/mcp.test.ts`（whois を差し替えた本物の `createApp`）と `server/mcp/bridge.test.ts`（中継を子プロセスで立てる）。

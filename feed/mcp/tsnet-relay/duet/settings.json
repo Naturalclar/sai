@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__sai-duet__sai_room_threads",
+      "mcp__sai-duet__sai_room_read",
+      "mcp__sai-duet__sai_room_post",
+      "mcp__sai-duet__sai_room_ack"
+    ],
+    "deny": [
+      "Bash",
+      "Read",
+      "Edit",
+      "Write",
+      "NotebookEdit",
+      "Glob",
+      "Grep",
+      "WebFetch",
+      "WebSearch",
+      "Task",
+      "Agent"
+    ]
+  }
+}

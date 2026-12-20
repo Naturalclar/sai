@@ -152,7 +152,11 @@ export function IconCropper({ file, onDone, onCancel }: Props) {
         aria-label="アイコンを作る"
         tabIndex={-1}
         ref={dialogRef}
-        onKeyDown={(e) => e.key === 'Escape' && onCancel()}
+        onKeyDown={(e) => {
+          // App の「Esc でフィードへ」「↑↓ で移る」まで動かさない（後ろの画面ごと消える）
+          e.stopPropagation()
+          if (e.key === 'Escape') onCancel()
+        }}
       >
         <div className="title">アイコンを作る</div>
         <div className="stage" style={{ width: frame, height: frame }}>

@@ -35,6 +35,10 @@ export function IconHistoryPicker({ target, onPick, onClose, busy, error: pickEr
   useEffect(() => {
     dialogRef.current?.focus()
   }, [])
+  // 付けている間は押したボタンが無効になってフォーカスが落ちる。失敗して開いたままのとき、次の Esc がここに届くように戻す
+  useEffect(() => {
+    if (pickError) dialogRef.current?.focus()
+  }, [pickError])
 
   useEffect(() => {
     let alive = true
@@ -79,9 +83,9 @@ export function IconHistoryPicker({ target, onPick, onClose, busy, error: pickEr
         tabIndex={-1}
         ref={dialogRef}
         onKeyDown={(e) => {
-          if (e.key !== 'Escape') return
-          // 後ろのモーダル（自分のアイコン）まで閉じない
+          // 後ろのモーダル（自分のアイコン）まで閉じない。App の「↑↓ で移る」も動かさない
           e.stopPropagation()
+          if (e.key !== 'Escape') return
           onClose()
         }}
       >

@@ -47,7 +47,8 @@ export function RoomIconsEditor({ icons, onChanged, onClose }: Props) {
     } finally {
       setBusy(false)
       // 押したボタンが消える・押せなくなるとフォーカスが body に落ち、次の Esc がこのモーダルに届かない
-      dialogRef.current?.focus()
+      // 履歴を開いている間は触らない（後ろへ移すと Esc が履歴に届かない。失敗のあとは履歴が自分に戻す）
+      if (!picking) dialogRef.current?.focus()
     }
   }
   const choose = (author: RoomAuthor) => {
@@ -90,10 +91,9 @@ export function RoomIconsEditor({ icons, onChanged, onClose }: Props) {
           tabIndex={-1}
           ref={dialogRef}
           onKeyDown={(e) => {
-            if (e.key !== 'Escape' || cropping || picking) return
-            // App の「Esc でフィードへ」まで動かさない
+            // App の「Esc でフィードへ」「↑↓ で移る」まで動かさない
             e.stopPropagation()
-            onClose()
+            if (e.key === 'Escape' && !cropping && !picking) onClose()
           }}
         >
           <div className="title">ルームのアイコン</div>

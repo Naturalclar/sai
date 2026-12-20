@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { RoomPostRequest } from '../../shared/room.ts'
 import { api } from './api'
 import type { PaneProps } from './App'
 import { BackLink } from './BackLink'
 import { usePolling } from './hooks'
 import { RoomComposer } from './RoomComposer'
+import { RoomIconsEditor } from './RoomIconsEditor'
 import { RoomMessages } from './RoomMessages'
 import { RoomThreadActions } from './RoomThreadActions'
 import { RoomThreadItem } from './RoomThreadItem'
@@ -23,6 +24,8 @@ export function RoomView({ thread, onStatus, onOpenSidebar }: { thread: string |
   const { data, error, updatedAt } = usePolling(() => api.room(thread, limit), [thread, limit, nonce], { resetKey: `room:${thread ?? ''}` })
   useEffect(() => onStatus(updatedAt, error), [updatedAt, error, onStatus])
   const [failed, setFailed] = useState<{ thread: string | null; text: string } | null>(null)
+  const [editingIcons, setEditingIcons] = useState(false)
+  const iconsButton = useRef<HTMLButtonElement>(null)
   const [drafts] = useState(() => new Map<string, string>())
 
   const threads = data?.threads ?? []
@@ -51,6 +54,7 @@ export function RoomView({ thread, onStatus, onOpenSidebar }: { thread: string |
       <div className="chat-head">
         <h1>チャットルーム</h1>
         <span className="meta">エージェントと人が話す場所。投稿はセッションに自動では渡りません</span>
+        <button type="button" className="room-icons-open" ref={iconsButton} onClick={() => setEditingIcons(true)} disabled={!data}>アイコンを変える</button>
       </div>
       {error && <div className="room-error">読めませんでした: {error}</div>}
       <div className={`room-body${thread ? ' in-thread' : ''}`}>
@@ -83,6 +87,7 @@ export function RoomView({ thread, onStatus, onOpenSidebar }: { thread: string |
                 key={`log:${current.id}`}
                 thread={current}
                 messages={messages}
+                icons={data?.icons ?? {}}
                 older={data?.older ?? false}
                 updatedAt={updatedAt}
                 onOlder={() => setGrown({ thread, limit: limit + PAGE })}
@@ -100,6 +105,16 @@ export function RoomView({ thread, onStatus, onOpenSidebar }: { thread: string |
           )}
         </div>
       </div>
+      {editingIcons && (
+        <RoomIconsEditor
+          icons={data?.icons ?? {}}
+          onChanged={refresh}
+          onClose={() => {
+            setEditingIcons(false)
+            iconsButton.current?.focus()
+          }}
+        />
+      )}
     </section>
   )
 }

@@ -159,7 +159,7 @@
   .room-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .room-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; padding-bottom: 8px; }
   .room-head h2 { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
-  .room-head button, .room-older, .room-msg-act { padding: 2px 8px; font: inherit; font-size: 12px; color: var(--accent); background: transparent; border: 1px solid var(--line); border-radius: 999px; cursor: pointer; }
+  .room-icons-open, .room-head button, .room-older, .room-msg-act { padding: 2px 8px; font: inherit; font-size: 12px; color: var(--accent); background: transparent; border: 1px solid var(--line); border-radius: 999px; cursor: pointer; }
   .room-acts { display: flex; gap: 6px; margin-left: auto; }
   .room-head button.danger { color: var(--claude); border-color: var(--claude); }
   .room-older { flex: none; display: block; margin: 8px auto; }
@@ -340,6 +340,14 @@
   .modal.permissions .err { color: var(--claude); font-size: 12px; }
   .modal.permissions .actions { display: flex; justify-content: flex-end; margin-top: 12px; }
   .modal.permissions .actions .primary { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 6px 14px; font: inherit; font-weight: 600; cursor: pointer; }
+  .modal.room-icons { width: 420px; }
+  .modal.room-icons .title { font-weight: 600; margin-bottom: 8px; }
+  .modal.room-icons .file { display: none; }
+  .modal.room-icons .row { display: flex; align-items: center; gap: 12px; padding: 6px 0; }
+  .modal.room-icons .name { flex: 1; min-width: 0; font-weight: 600; }
+  .modal.room-icons .hint { color: var(--muted); font-size: 11px; margin-top: 6px; }
+  .modal.room-icons .err { color: var(--claude); font-size: 12px; margin-top: 6px; }
+  .modal.room-icons .actions { display: flex; justify-content: flex-end; margin-top: 12px; }
   .modal.profile { width: 360px; }
   .modal.profile .row { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
   .modal.profile .avatar.big { width: 56px; height: 56px; font-size: 18px; flex: none; }

@@ -62,6 +62,12 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 - 応答の `profile` に載せ、`rev` にも混ぜる。
 - 画面はヘッダー右端の `UserMenu` → `ProfileEditor`（モーダル）で編集し、`chatGroups.ts` の `speakerLabel()` が自分側のバブルの名前とアバターに当てる（無ければ「あなた」/「私」）。
 
+## ルームのエージェントのアイコン
+
+- `GET/PUT/DELETE /api/room/icons/<agent>`（`server/room/roomRoutes.ts`）。同じ `IconStore` に固定の鍵（`shared/room.ts` の `roomIconId()` = `room:<agent>`）で置き、読み書きの中身は自分のアイコンと同じ `storeIcon()` / `getIcon()`。履歴も 1 つ
+- 人の分は持たず、自分のアイコン（`me`）を出す。応答の `icons` に載せ、`rev` にも混ぜる
+- 変えられるのは人だけ。`roomHttp()` の `isRoomDevice()` がエージェントの端末を断り、MCP のツールには出さない
+
 ## 未読の印
 
 - `PUT /api/sessions/<id>/read`（同一オリジンのみ）。`server/meta/reads.ts` の `ReadStore` がセッションごとに「読んだ最後の返答の時刻」を 1 つだけ `<feed dir>/read-marks.json` に持つ（localStorage には置かない）。

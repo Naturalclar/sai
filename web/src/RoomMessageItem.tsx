@@ -9,11 +9,13 @@ interface Props {
   message: RoomMessage
   /** 返事の元を引くための、同じスレッドの投稿 */
   messages: readonly RoomMessage[]
+  /** 投稿者のアイコン。無ければ頭文字 */
+  icon: string | undefined
   onDelete: () => Promise<void>
 }
 
 /** ルームの投稿 1 つ（#951）。Markdown は React の要素として描く（HTML 文字列は作らない・外の画像は読まない）。消すのは 2 回押したとき */
-export function RoomMessageItem({ message: m, messages, onDelete }: Props) {
+export function RoomMessageItem({ message: m, messages, icon, onDelete }: Props) {
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
   const remove = async () => {
@@ -24,7 +26,7 @@ export function RoomMessageItem({ message: m, messages, onDelete }: Props) {
   }
   return (
     <div className="group">
-      <Avatar kind={m.author === 'human' ? 'me' : m.author} mark={roomAuthorMark(m.author)} />
+      <Avatar kind={m.author === 'human' ? 'me' : m.author} icon={icon} mark={roomAuthorMark(m.author)} />
       <div>
         <div className="gh">
           <span className="name">{roomAuthorName(m.author)}</span>

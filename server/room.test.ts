@@ -235,6 +235,39 @@ test('投稿はターンも案も起こさず、行の記録・ターンの数�
   assert.equal((await stat(join(dir, ROOM_FILE))).mode & 0o077, 0, '持ち主だけが読める')
 })
 
+test('アイコン: セッションと同じ検査と履歴で、人の端末からだけ変えられる。人の分は自分のアイコンと同じ', async () => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+  const put = (path: string, body: Buffer | undefined, headers: Record<string, string> = { Origin: base }) => fetch(`${base}${path}`, { method: 'PUT', headers, ...(body ? { body } : {}) })
+  const was = await screen()
+  assert.deepEqual(was.icons, {})
+  for (const headers of [via(1), via(2), { 'X-Forwarded-For': '100.64.0.6' }]) assert.ok([401, 403].includes((await put('/api/room/icons/muse', png, headers)).status), 'エージェントは自分の分も変えられない')
+  assert.equal((await put('/api/room/icons/muse', png, { Origin: 'https://evil.example' })).status, 403)
+  assert.equal((await put('/api/room/icons/muse', Buffer.from('<svg/>'))).status, 400)
+  for (const bad of ['human', 'claude']) assert.equal((await put(`/api/room/icons/${bad}`, png)).status, 404, bad)
+  assert.deepEqual((await screen()).icons, {}, '断った分は残らない')
+
+  assert.equal((await put('/api/room/icons/muse', png, LAPTOP)).status, 200, '人のほかの端末からは変えられる')
+  const set = await screen()
+  assert.deepEqual(Object.keys(set.icons), ['muse'])
+  assert.notEqual(set.rev, was.rev, 'アイコンだけでも描き直す')
+  const image = await fetch(`${base}${set.icons.muse}`)
+  assert.deepEqual([image.status, image.headers.get('content-type')], [200, 'image/png'])
+
+  const history = (await (await fetch(`${base}/api/icon-history?room=muse`)).json()) as { items: { key: string }[]; current?: string }
+  assert.equal(history.current, history.items[0]?.key)
+  assert.equal((await put(`/api/room/icons/duet?history=${history.current}`, undefined)).status, 200)
+  assert.equal((await put('/api/room/icons/duet?history=../room', undefined)).status, 404)
+  assert.equal((await put(`/api/profile/icon?history=${history.current}`, undefined)).status, 200)
+  assert.deepEqual(Object.keys((await screen()).icons).sort(), ['duet', 'human', 'muse'])
+  assert.match((await screen()).icons.human ?? '', /^\/api\/profile\/icon/)
+
+  assert.equal((await web('DELETE', '/icons/muse', undefined, via(1))).status, 403)
+  for (const agent of ['muse', 'duet']) assert.equal((await web('DELETE', `/icons/${agent}`)).status, 200)
+  await fetch(`${base}/api/profile/icon`, { method: 'DELETE', headers: { Origin: base } })
+  assert.deepEqual((await screen()).icons, {})
+  assert.equal((await web('GET', '/icons/muse')).status, 404)
+})
+
 test('壊れたファイルを空とみなして上書きしない。期限を過ぎた投稿は読んだときにディスクからも落とす', async () => {
   const path = join(dir, 'broken.json')
   await writeFile(path, '{"v":1,')

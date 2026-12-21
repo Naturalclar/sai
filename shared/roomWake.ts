@@ -6,7 +6,7 @@
 import { ROOM_AGENT_STREAK_MAX, roomAgentStreak } from './room.ts'
 import type { RoomAgent, RoomAuthor, RoomMessage, RoomState } from './room.ts'
 
-export type RoomWakeReason = 'human_post' | 'mention'
+export type RoomWakeReason = 'human_post' | 'mention' | 'direct_reply'
 
 /** Webhook に載せる合図。本文も題名も入れない（どちらも人が書いた・エージェントが書いた自由文） */
 export interface RoomWakePayload {
@@ -21,15 +21,24 @@ export interface RoomWakePayload {
   at: string
 }
 
-/** 本文に `@<room_as>` か `@all` があるか。前後が名前の続きなら呼びかけにしない */
+/** 本文に `@<room_as>`（dots 以外は `@all` も）があるか。前後が名前の続きなら呼びかけにしない */
 export function roomMentions(text: string, roomAs: RoomAgent): boolean {
-  const re = new RegExp(`(^|[^A-Za-z0-9_])@(?:${roomAs}|all)(?![A-Za-z0-9_])`, 'i')
+  const name = roomAs === 'dots' ? 'dots' : `${roomAs}|all`
+  const re = new RegExp(`(^|[^A-Za-z0-9_])@(?:${name})(?![A-Za-z0-9_])`, 'i')
   return re.test(text)
 }
 
 /** この投稿でそのエージェントを起こす理由。起こさないなら null */
-export function roomWakeReason(message: RoomMessage, roomAs: RoomAgent): RoomWakeReason | null {
+export function roomWakeReason(message: RoomMessage, roomAs: RoomAgent, messages: readonly RoomMessage[] = []): RoomWakeReason | null {
   if (message.deleted_at || message.author === roomAs) return null
+  if (roomAs === 'dots') {
+    if (message.reply_to) {
+      const parent = messages.find((m) => m.id === message.reply_to && m.thread === message.thread)
+      if (!parent || parent.deleted_at) return null
+      if (parent.author === 'dots') return 'direct_reply'
+    }
+    return roomMentions(message.text, roomAs) ? 'mention' : null
+  }
   if (message.author === 'human') return 'human_post'
   return roomMentions(message.text, roomAs) ? 'mention' : null
 }
@@ -39,11 +48,11 @@ export function roomWakeReason(message: RoomMessage, roomAs: RoomAgent): RoomWak
  * 閉じたスレッドと、人以外の投稿で止まっているスレッドは起こさない
  */
 export function roomWakeAllowed(state: RoomState, message: RoomMessage, roomAs: RoomAgent): RoomWakeReason | null {
-  const reason = roomWakeReason(message, roomAs)
+  const reason = roomWakeReason(message, roomAs, state.messages)
   if (!reason) return null
   const thread = state.threads.find((t) => t.id === message.thread)
   if (!thread || thread.closed_at) return null
   const paused = roomAgentStreak(state.messages, message.thread) >= ROOM_AGENT_STREAK_MAX
-  if (paused && message.author !== 'human') return null
+  if (paused && (roomAs === 'dots' || message.author !== 'human')) return null
   return reason
 }

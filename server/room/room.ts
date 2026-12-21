@@ -9,7 +9,11 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { advanceRoomRead, emptyRoom, isRoomUnread, parseRoom, pruneRoom, roomAck, roomAgentRefusal, roomTextRefusal, roomThreads, roomTitle } from '../../shared/room.ts'
+import { roomWakeAllowed } from '../../shared/roomWake.ts'
 import type { RoomAuthor, RoomMessage, RoomState, RoomThreadSummary, RoomVia } from '../../shared/room.ts'
+
+type OnRoomPosted = (message: RoomMessage, state: RoomState, current: () => Promise<RoomState>) => void
+type ReadMessage = RoomMessage & { addressed?: boolean }
 
 export const ROOM_FILE = 'room.json'
 /** ファイルの署名。rename で置き換えるので、書くたびに inode も変わる。無ければ空 */
@@ -60,7 +64,7 @@ export class RoomStore {
   readonly path: string
   private readonly now: () => number
   /** 新しい投稿が書けたあと。起こしの失敗で投稿を失敗にしないので、呼ぶ側が受けて投げない */
-  private readonly onPosted: ((message: RoomMessage, state: RoomState) => void) | undefined
+  private readonly onPosted: OnRoomPosted | undefined
   private state: RoomState | null = null
   /** `state` を読んだ・書いたときのファイルの署名 */
   private signed = ''
@@ -70,7 +74,7 @@ export class RoomStore {
   private version = 0
   private readonly born = Date.now()
 
-  constructor(path: string, now: () => number = Date.now, onPosted?: (message: RoomMessage, state: RoomState) => void) {
+  constructor(path: string, now: () => number = Date.now, onPosted?: OnRoomPosted) {
     this.path = path
     this.now = now
     this.onPosted = onPosted
@@ -166,7 +170,7 @@ export class RoomStore {
   }
 
   /** 古い順に `limit` 件。消した投稿は返さない */
-  async read(who: RoomAuthor, q: RoomQuery): Promise<{ messages: RoomMessage[]; more: boolean; ack: ReturnType<typeof roomAck> }> {
+  async read(who: RoomAuthor, q: RoomQuery): Promise<{ messages: ReadMessage[]; more: boolean; ack: ReturnType<typeof roomAck> }> {
     const state = await this.current()
     if (q.thread !== undefined && !state.threads.some((t) => t.id === q.thread)) throw new RoomRefusal('そのスレッドが見つかりません', 404)
     const hits = state.messages.filter(
@@ -177,12 +181,12 @@ export class RoomStore {
         (q.since === undefined || Date.parse(m.at) >= q.since) &&
         (!q.unread || isRoomUnread(m, who, state.reads[who])),
     )
-    const messages: RoomMessage[] = []
+    const messages: ReadMessage[] = []
     let chars = 0
     for (const m of hits) {
       chars += m.text.length
       if (messages.length >= q.limit || (messages.length > 0 && chars > q.maxChars)) break
-      messages.push(m)
+      messages.push(who === 'dots' ? { ...m, addressed: roomWakeAllowed(state, m, who) !== null } : m)
     }
     return { messages, more: messages.length < hits.length, ack: roomAck(state, who, messages, q.thread) }
   }
@@ -199,9 +203,13 @@ export class RoomStore {
       const title = p.title === undefined ? undefined : roomTitle(p.title)
       if (p.client_id !== undefined && !CLIENT_ID.test(p.client_id)) throw new RoomRefusal('client_id は 128 字までの英数字と . _ : - にしてください')
       // 送り直しは、上限や閉じたスレッドの検査より先に見る（書けていたものを「断った」と返さない）
+      const dotsAutoReply = p.author === 'dots' && p.reply_to !== undefined && p.client_id === `dots-reply:${p.reply_to}`
       const before = p.client_id === undefined ? undefined : state.messages.find((m) => m.author === p.author && m.client_id === p.client_id)
       if (before) {
-        const same = (before.deleted_at !== undefined || before.text === text) && (p.thread === undefined || before.thread === p.thread)
+        // 毎時と合図が同時に異なる文面を作っても、同じ投稿への自動返信は先に書けたものを返す。
+        const same = dotsAutoReply
+          ? before.reply_to === p.reply_to && before.thread === p.thread
+          : (before.deleted_at !== undefined || before.text === text) && (p.thread === undefined || before.thread === p.thread)
         if (!same) throw new RoomRefusal('その client_id は別の投稿で使っています', 409)
         return { state, result: { message: before, repeated: true } }
       }
@@ -212,7 +220,13 @@ export class RoomStore {
       const thread = p.thread === undefined ? undefined : state.threads.find((t) => t.id === p.thread)
       if (p.thread !== undefined && !thread) throw new RoomRefusal('そのスレッドが見つかりません', 404)
       if (thread?.closed_at) throw new RoomRefusal('このスレッドは人が閉じています', 409)
-      if (p.reply_to !== undefined && !state.messages.some((m) => m.id === p.reply_to && m.thread === p.thread)) throw new RoomRefusal('reply_to の投稿がこのスレッドにありません')
+      if (p.reply_to !== undefined) {
+        const parent = state.messages.find((m) => m.id === p.reply_to && m.thread === p.thread)
+        if (!parent) throw new RoomRefusal('reply_to の投稿がこのスレッドにありません')
+        if (dotsAutoReply && (!isRoomUnread(parent, 'dots', state.reads.dots) || !roomWakeAllowed(state, parent, 'dots'))) {
+          throw new RoomRefusal('この投稿は現在 dots 宛ての未読ではありません', 409)
+        }
+      }
       const now = this.now()
       if (p.author !== 'human') {
         const stop = roomAgentRefusal(state, p.author, p.thread, now)
@@ -236,7 +250,7 @@ export class RoomStore {
     })
     if (!result.repeated && this.onPosted && this.state) {
       try {
-        this.onPosted(result.message, this.state)
+        this.onPosted(result.message, this.state, () => this.current())
       } catch {
         // 起こしの失敗で、書けた投稿を失敗にしない
       }

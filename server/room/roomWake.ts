@@ -7,7 +7,7 @@
 // - URL・鍵・Authorization はログに出さない。送れなくてもルームの投稿は成功のまま
 // - 自分の投稿では起こさない。デバウンスと 1 時間の上限はどの理由でも見る。同じスレッドの 5 分待ちは `mention` だけ（人の投稿はライブの会話なので待たない）
 import { randomUUID } from 'node:crypto'
-import { ROOM_AGENTS } from '../../shared/room.ts'
+import { isRoomUnread, ROOM_AGENTS } from '../../shared/room.ts'
 import type { RoomAgent, RoomMessage, RoomState } from '../../shared/room.ts'
 import { roomWakeAllowed } from '../../shared/roomWake.ts'
 import type { RoomWakePayload, RoomWakeReason } from '../../shared/roomWake.ts'
@@ -16,6 +16,8 @@ export const ROOM_WAKE_DEBOUNCE_MS = 60_000
 export const ROOM_WAKE_COOLDOWN_MS = 5 * 60_000
 export const ROOM_WAKE_MAX_PER_HOUR = 10
 export const ROOM_WAKE_TIMEOUT_MS = 15_000
+// Gmail 中継に渡すメール全体。送り先・送信元は中継側で固定し、ルームの値は受け取らない。
+const DOTS_MAIL = JSON.stringify({ subject: 'SAI room wake', text: 'SAI room wake' })
 const HOUR_MS = 3600_000
 
 export interface RoomWakeTarget {
@@ -40,6 +42,7 @@ export interface RoomWakeOptions {
 }
 
 interface Pending {
+  dotsBatch?: { ids: Set<string>; current: () => Promise<RoomState> }
   thread: string
   cursor: number
   reason: RoomWakeReason
@@ -144,19 +147,26 @@ export class RoomWake {
   }
 
   /** 投稿が書けたあとに呼ぶ。失敗しても投げない */
-  note(message: RoomMessage, state: RoomState): void {
+  note(message: RoomMessage, state: RoomState, current: () => Promise<RoomState> = async () => state): void {
     if (this.stopped) return
     try {
       for (const roomAs of this.targets.keys()) {
         const reason = roomWakeAllowed(state, message, roomAs)
         if (!reason) continue
-        this.pending.set(roomAs, {
+        // まとめている間に閉じた・消えた・既読になったものは送信直前に除く。
+        const pending: Pending = {
           thread: message.thread,
           cursor: message.seq,
           reason,
           last_author: message.author,
           at: message.at,
-        })
+        }
+        if (roomAs === 'dots') {
+          const ids = this.pending.get(roomAs)?.dotsBatch?.ids ?? new Set<string>()
+          ids.add(message.id)
+          pending.dotsBatch = { ids, current }
+        }
+        this.pending.set(roomAs, pending)
         this.arm(roomAs)
       }
     } catch {
@@ -179,7 +189,7 @@ export class RoomWake {
   /** テスト用。飛んでいる送信が終わるまで待つ（偽の時計では、待ちのタイマーは呼び出し側が進める） */
   async settle(): Promise<void> {
     await new Promise((r) => setImmediate(r))
-    for (let i = 0; i < 50 && this.inflight.size > 0; i++) await new Promise((r) => setImmediate(r))
+    while (this.inflight.size > 0) await new Promise((r) => setTimeout(r, 1))
     await new Promise((r) => setImmediate(r))
   }
 
@@ -205,7 +215,7 @@ export class RoomWake {
     const last = this.lastWake.get(roomAs)
     if (last !== undefined) delay = Math.max(delay, this.debounceMs - (now - last))
     // 人の投稿はライブの会話なので、同じスレッドの 5 分待ちは見ない。mention の連鎖だけ抑える
-    if (pending.reason !== 'human_post') {
+    if (roomAs !== 'dots' && pending.reason !== 'human_post') {
       const threadLast = this.lastThread.get(`${roomAs}:${pending.thread}`)
       if (threadLast !== undefined) delay = Math.max(delay, this.cooldownMs - (now - threadLast))
     }
@@ -227,26 +237,33 @@ export class RoomWake {
     }
     this.pending.delete(roomAs)
     this.inflight.add(roomAs)
-    const now = this.clock.now()
-    this.lastWake.set(roomAs, now)
-    this.lastThread.set(`${roomAs}:${pending.thread}`, now)
-    this.hour.set(roomAs, [...(this.hour.get(roomAs) ?? []).filter((t) => now - t < HOUR_MS), now])
-    const payload: RoomWakePayload = {
-      event: 'room.wake',
-      v: 1,
-      wake_id: randomUUID(),
-      room_as: roomAs,
-      thread: pending.thread,
-      cursor: pending.cursor,
-      reason: pending.reason,
-      last_author: pending.last_author,
-      at: pending.at,
-    }
     try {
+      if (pending.dotsBatch) {
+        const { ids, current } = pending.dotsBatch
+        const state = await current()
+        if (this.stopped || !state.messages.some((m) =>
+          ids.has(m.id) && isRoomUnread(m, 'dots', state.reads.dots) && roomWakeAllowed(state, m, 'dots'),
+        )) return
+      }
+      const now = this.clock.now()
+      this.lastWake.set(roomAs, now)
+      if (roomAs !== 'dots') this.lastThread.set(`${roomAs}:${pending.thread}`, now)
+      this.hour.set(roomAs, [...(this.hour.get(roomAs) ?? []).filter((t) => now - t < HOUR_MS), now])
+      const body = roomAs === 'dots' ? DOTS_MAIL : JSON.stringify({
+        event: 'room.wake',
+        v: 1,
+        wake_id: randomUUID(),
+        room_as: roomAs,
+        thread: pending.thread,
+        cursor: pending.cursor,
+        reason: pending.reason,
+        last_author: pending.last_author,
+        at: pending.at,
+      } satisfies RoomWakePayload)
       const res = await this.doFetch(target.url, {
         method: 'POST',
         headers: { Authorization: `Bearer ${target.key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body,
         redirect: 'error',
         signal: AbortSignal.timeout(this.timeoutMs),
       })

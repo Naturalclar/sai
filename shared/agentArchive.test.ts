@@ -14,7 +14,7 @@ test('archiveIdsOf: 1〜ARCHIVE_MAX 件の空でない文字。前後の空白�
 })
 
 test('archiveSkipOf: 自分・別のマシン・解説のセッション・空きでない理由は閉じない。マージ前の PR があるだけ・作業ディレクトリが消えたものは閉じる（#963）', () => {
-  const base = { self: false, remote: false, explain: false, holding: { free: true as const }, cwdGone: false }
+  const base = { self: false, remote: false, explain: false, holding: { free: true as const }, cwdGone: false, sharedCwd: false }
   assert.equal(archiveSkipOf(base), '')
   assert.equal(archiveSkipOf({ ...base, self: true }), 'self')
   assert.equal(archiveSkipOf({ ...base, remote: true }), 'remote')
@@ -27,6 +27,10 @@ test('archiveSkipOf: 自分・別のマシン・解説のセッション・空�
   assert.equal(archiveSkipOf({ ...base, holding: {} }), 'unknown', '空きとも理由とも言えないなら閉じない')
   assert.equal(archiveSkipOf({ ...base, holding: { why: 'unknown' }, cwdGone: true }), '', '作業ディレクトリが無ければ失うものが無い')
   assert.equal(archiveSkipOf({ ...base, holding: { why: 'busy' }, cwdGone: true }), 'busy', '回っているものは、ディレクトリが無くても閉じない')
+  // 作業ディレクトリを共有している（#964 のレビュー）: git の状態はそのセッションのものと言えないので見ない。回っているものは閉じない
+  for (const why of ['dirty', 'unpushed', 'pr_unknown', 'unknown'] as const) assert.equal(archiveSkipOf({ ...base, holding: { why }, sharedCwd: true }), '', why)
+  for (const why of ['busy', 'terminal', 'waiting', 'queued', 'asked', 'background'] as const) assert.equal(archiveSkipOf({ ...base, holding: { why }, sharedCwd: true }), why, why)
+  assert.equal(archiveSkipOf({ ...base, self: true, sharedCwd: true }), 'self')
 })
 
 test('archiveResultText: 閉じたものと、閉じなかったものを理由ごとにまとめる（#963）', () => {

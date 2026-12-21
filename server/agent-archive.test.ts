@@ -76,6 +76,8 @@ before(async () => {
   git.states.set(cwdOf('dev-ahead'), 'ahead')
   git.states.set(cwdOf('dev-unknown'), 'unknown')
   git.states.set(cwdOf('dev-gone'), 'unknown')
+  await mkdir(cwdOf('dev-shared'))
+  git.states.set(cwdOf('dev-shared'), 'ahead')
   const now = Date.now()
   const at = (i: number) => new Date(now - 60_000 + i * 1000)
   const mk = (i: number, session: string, repo: string, over: Record<string, string> = {}) => row(at(i), session, { repo, project: PROJECT, remote: REMOTE, cwd: cwdOf(repo), host: 'testmac', ...over })
@@ -90,6 +92,10 @@ before(async () => {
     mk(7, 'R1', 'dev-remote', { host: 'othermac' }),
     mk(8, 'O1', 'dev-other', { project: 'owner-b/repo-b', remote: 'https://github.com/owner-b/repo-b' }),
     mk(9, 'T1', 'dev-twice'),
+    // 同じ作業ディレクトリ（マージ済みで base より先にいる main の worktree の形）を 3 つで共有する。#964 のレビュー
+    mk(10, 'S1', 'dev-s1', { cwd: cwdOf('dev-shared') }),
+    mk(11, 'S2', 'dev-s2', { cwd: cwdOf('dev-shared') }),
+    mk(12, 'S3', 'dev-s3', { cwd: cwdOf('dev-shared') }),
   ]
   await writeFile(join(feedDir, `${localDate(new Date(now).toISOString())}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n') + '\n')
   app = createApp(
@@ -179,3 +185,17 @@ test('POST /api/agent/archive: 件数の上限を超えたら 1 件も閉じな�
   assert.equal((await archive(['T1@dev-twice'])).status, 409, 'SAI が回しているターンからだけ')
   assert.deepEqual(await archivedIds(), before)
 })
+
+test('POST /api/agent/archive: 作業ディレクトリを共有しているセッションは、その場所が base より先（ahead）でも閉じる。回っているものは閉じない（#964 のレビュー）', async () => {
+  await turn('A1@dev-a')
+  await turn('S3@dev-s3')
+  const body = (await (await archive(['S1@dev-s1', 'S2@dev-s2', 'S3@dev-s3'])).json()) as AgentArchiveResponse
+  assert.deepEqual(body.archived.map((a) => a.id).sort(), ['S1@dev-s1', 'S2@dev-s2'])
+  assert.deepEqual(body.skipped.map((s) => [s.id, s.why]), [['S3@dev-s3', 'busy']])
+  // 1 つだけで使っている場所の作りかけは、今までどおり閉じない
+  const alone = (await (await archive(['H1@dev-ahead'])).json()) as AgentArchiveResponse
+  assert.deepEqual(alone.skipped.map((s) => s.why), ['unpushed'])
+  runner.finish('S3@dev-s3')
+  runner.finish('A1@dev-a')
+})
+

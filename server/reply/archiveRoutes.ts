@@ -1,6 +1,7 @@
 // エージェントがセッションを閉じる（アーカイブする）口（#963。`sai_archive`）。`createApp()`（app.ts）から外に出した区分（#807 の形）。
 // - `POST /api/agent/archive`: SAI が起こしていま回しているターンのセッションが、**同じリポジトリの**セッションを id か呼び名で渡す
-// 閉じてよいかの判定は `shared/agentArchive.ts` の `archiveSkipOf()`（#937 の自動アーカイブと `sai_sessions` の「空き」にそろえる）。
+// 閉じてよいかの判定は `shared/agentArchive.ts` の `archiveSkipOf()`（#937 の自動アーカイブと `sai_sessions` の「空き」にそろえる。
+// 作業ディレクトリを別のセッションと共有しているときは git の状態を見ない）。
 // 消さずにアーカイブにするだけ（人が画面から戻せる・新しい記録が届けば一覧に戻る）。書き方は `/mcp` の `sai_archive`（#925）と同じ `archiveWithSnapshot()`
 import { appendFile, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -96,6 +97,9 @@ export function createArchiveRoutes(
     // 記録の件数の写しは、一覧と同じ窓（`store.sessions(QUEUE_DAYS)`）の行から取る（`/mcp` の `sai_archive` と同じ）
     const { sessions: raw } = await store.sessions(QUEUE_DAYS)
     const rawById = new Map(raw.map((s) => [s.id, s]))
+    // 同じ作業ディレクトリを使っているセッションの数（このマシンの、アーカイブしていないもの。リポジトリは問わない）
+    const users = new Map<string, number>()
+    for (const s of all) if (s.cwd && !s.archived && !isRemoteHost(s.host, selfHost())) users.set(s.cwd, (users.get(s.cwd) ?? 0) + 1)
     for (const { asked, s } of picked.values()) {
       const name = sessionLabel(s)
       const why = archiveSkipOf({
@@ -104,6 +108,7 @@ export function createArchiveRoutes(
         explain: shared.has(s.id),
         holding: holdings.get(s.id),
         cwdGone: await cwdGone(s.cwd),
+        sharedCwd: (users.get(s.cwd ?? '') ?? 0) >= 2,
       })
       const target = rawById.get(s.id)
       if (why || !target) {

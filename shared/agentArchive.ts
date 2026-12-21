@@ -1,7 +1,8 @@
 // エージェントがセッションを閉じる（アーカイブする）道具（#963。`sai_archive`）。引数の検査・閉じてよいかの判定・返す文の純粋関数だけを置く。
 // **閉じてよい条件は #937 の自動アーカイブにそろえる**: 回っているもの（処理中・待ち・端末で作業中・預かり・頼まれ中）・自分自身・
 // 別のマシン・リポジトリの解説で使い回しているセッションは閉じない。加えて、未コミットの変更・PR になっていないコミットがあるもの
-// （`sai_sessions` の「空き」と同じ `holdingOf()` の答え）も閉じない。マージ前の PR があるだけ（`pr`）は閉じる（作業は PR に残っている）。
+// （`sai_sessions` の「空き」と同じ `holdingOf()` の答え）も閉じない。ただし作業ディレクトリを別のセッションと共有しているときは、
+// git の状態はそのセッションのものと言えないので見ない（#964 のレビュー）。マージ前の PR があるだけ（`pr`）は閉じる（作業は PR に残っている）。
 // 消さずにアーカイブにするだけなので（人が画面から戻せる）、人の承認ははさまない（#963 の「決めること」2）
 import type { AgentArchiveResponse, ArchiveSkip, SessionHolding } from './types.ts'
 
@@ -32,6 +33,9 @@ export const ARCHIVE_SKIP_LABEL: Record<ArchiveSkip, string> = {
   unknown: '状態不明',
 }
 
+/** worktree の git の状態から来る理由（`sharedCwd` のときは見ない） */
+const GIT_SKIPS: ReadonlySet<ArchiveSkip> = new Set(['dirty', 'unpushed', 'pr_unknown', 'unknown'])
+
 /** 引数の `ids` を検査する。文字の配列で 1〜`ARCHIVE_MAX` 件。前後の空白を落とし、同じものは 1 つにする */
 export function archiveIdsOf(raw: unknown): { ids: string[] } | { error: string } {
   if (!Array.isArray(raw) || raw.length === 0) return { error: 'ids に、閉じるセッションの id か呼び名を配列で渡してください' }
@@ -49,15 +53,19 @@ export function archiveIdsOf(raw: unknown): { ids: string[] } | { error: string 
  * 見つかった同じリポジトリのセッションを閉じてよいか。よければ空、だめなら理由。
  * `holding` は `sai_sessions` と同じ道（`holdingsOf()`）で組んだもの。組めなかったときは閉じない（`unknown`）。
  * `cwdGone` は作業ディレクトリがもう無い（worktree を消した）こと。そのときは git が読めず `unknown` になるが、
- * 失うものが残っていないので閉じる
+ * 失うものが残っていないので閉じる。
+ * `sharedCwd` は同じ作業ディレクトリを別のセッションも使っていること。そのときの git の状態（未コミット・PR 前のコミット・
+ * PR を確かめられず・状態不明）はそのセッションの作りかけとは言えない（同じ main の worktree で回した解説のセッションが、
+ * 人がその worktree で進めたブランチのせいで全部止まる）ので、閉じない理由にしない。回っているものは今までどおり閉じない
  */
-export function archiveSkipOf(input: { self: boolean; remote: boolean; explain: boolean; holding: SessionHolding | undefined; cwdGone: boolean }): ArchiveSkip | '' {
+export function archiveSkipOf(input: { self: boolean; remote: boolean; explain: boolean; holding: SessionHolding | undefined; cwdGone: boolean; sharedCwd: boolean }): ArchiveSkip | '' {
   if (input.self) return 'self'
   if (input.remote) return 'remote'
   if (input.explain) return 'explain'
   const why = input.holding?.why ?? (input.holding?.free ? '' : 'unknown')
   if (why === '' || why === 'pr') return ''
   if (why === 'unknown' && input.cwdGone) return ''
+  if (input.sharedCwd && GIT_SKIPS.has(why)) return ''
   return why
 }
 

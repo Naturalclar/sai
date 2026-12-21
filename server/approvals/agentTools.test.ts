@@ -22,6 +22,8 @@ let loopReply: { status: number; body: unknown } = { status: 200, body: {} }
 let waitForReply: { status: number; body: unknown } = { status: 200, body: {} }
 /** /api/agent/start が返すもの（#892） */
 let startReply: { status: number; body: unknown } = { status: 201, body: {} }
+/** /api/agent/archive が返すもの（#963） */
+let archiveReply: { status: number; body: unknown } = { status: 200, body: { archived: [], skipped: [] } }
 /** /api/agent/send が次に返すもの（無ければいつもの 1 件ぶん）。1 回使ったら戻る */
 let sendReply: { status: number; body: unknown } | null = null
 /** /api/agent/sessions が次に返す一覧（無ければいつもの 1 件）。1 回使ったら戻る */
@@ -65,6 +67,7 @@ before(async () => {
       }
       if (req.url === '/api/agent/wait-for') return reply(waitForReply.status, waitForReply.body)
       if (req.url === '/api/agent/start') return reply(startReply.status, startReply.body)
+      if (req.url === '/api/agent/archive') return reply(archiveReply.status, archiveReply.body)
       if (req.url?.startsWith('/api/agent/wait')) {
         const next = waits.shift() ?? { status: 404, body: { error: 'そのメッセージは見つかりません' } }
         return reply(next.status, next.body)
@@ -195,9 +198,9 @@ test('approve-mcp.ts: トークンの置き場を渡されたときだけ sai_* 
   const without = await names({ SAI_URL: base, SAI_ENTITY: 'A1@r' })
   assert.deepEqual(without.tools, ['approve'], 'トークンの置き場が無ければ、叩いても断られるツールを見せない')
   const withToken = await names({ SAI_URL: base, SAI_ENTITY: 'A1@r', SAI_TOKEN_FILE: tokenFile })
-  assert.deepEqual(withToken.tools, ['approve', 'sai_sessions', 'sai_send', 'sai_wait', 'sai_wait_for', 'sai_start'], 'ループの周でないターンには sai_loop_next を見せない（#634）')
+  assert.deepEqual(withToken.tools, ['approve', 'sai_sessions', 'sai_send', 'sai_wait', 'sai_wait_for', 'sai_start', 'sai_archive'], 'ループの周でないターンには sai_loop_next を見せない（#634）')
   const inLoop = await names({ SAI_URL: base, SAI_ENTITY: 'A1@r', SAI_TOKEN_FILE: tokenFile, SAI_LOOP: '1' })
-  assert.deepEqual(inLoop.tools, ['approve', 'sai_sessions', 'sai_send', 'sai_wait', 'sai_wait_for', 'sai_start', 'sai_loop_next'])
+  assert.deepEqual(inLoop.tools, ['approve', 'sai_sessions', 'sai_send', 'sai_wait', 'sai_wait_for', 'sai_start', 'sai_archive', 'sai_loop_next'])
   const text = ((withToken.call!.result as { content: { text: string }[] }).content[0]!.text)
   assert.match(text, /B1@r「レビュー」/)
 })
@@ -263,6 +266,8 @@ test('AGENT_TOOLS: 説明を書き直しても、ツールの名前と引数は�
       ['sai_wait_for', ['pr', 'then'], ['pr', 'then']],
       // 名前・エージェント・最初の指示だけ（パス・リポジトリ・ブランチ・base は引数に無い。#892）
       ['sai_start', ['name', 'agent', 'text'], ['name', 'text']],
+      // id か呼び名の配列だけ（リポジトリ・無理に閉じる引数は無い。#963）
+      ['sai_archive', ['ids'], ['ids']],
     ],
   )
   const send = AGENT_TOOLS.find((t) => t.name === 'sai_send')!.description
@@ -336,4 +341,21 @@ test('sai_start: 送り元・名前・エージェント・最初の指示だけ
   assert.equal(refused.isError, true)
   assert.match(refused.content[0]!.text, /^置けませんでした: 素通しのモード/)
   assert.match(AGENT_TOOLS.find((t) => t.name === 'sai_start')!.description, /置くだけで、worktree も作らずセッションも起こさない/)
+})
+
+test('sai_archive: 送り元と ids だけを送り、閉じたものと閉じなかったもの（理由ごと）を返す（#963）', async () => {
+  seen.length = 0
+  archiveReply = { status: 200, body: { archived: [{ asked: 'b', id: 'B1@r', name: '解説 B' }], skipped: [{ asked: 'C1@r', id: 'C1@r', name: 'C', why: 'busy' }] } }
+  const done = await agentTool('sai_archive', { ids: ['b', 'C1@r'], repo: 'owner-b/repo-b', force: true }, base, 'A1@r', tokenFile)
+  assert.equal(done.isError, undefined)
+  assert.match(done.content[0]!.text, /アーカイブしました（1 件）: B1@r「解説 B」/)
+  assert.match(done.content[0]!.text, /- 処理中: C1@r「C」/)
+  const sent = seen.at(-1)!
+  assert.deepEqual([sent.method, sent.url, sent.token], ['POST', '/api/agent/archive', 'secret-token'])
+  assert.deepEqual(JSON.parse(sent.body), { from: 'A1@r', ids: ['b', 'C1@r'] }, 'リポジトリ・無理に閉じる引数は送らない')
+  archiveReply = { status: 400, body: { error: '一度に閉じられるのは 50 件までです' } }
+  const refused = await agentTool('sai_archive', { ids: [] }, base, 'A1@r', tokenFile)
+  assert.equal(refused.isError, true)
+  assert.match(refused.content[0]!.text, /^閉じられませんでした（1 件も閉じていません）: 一度に閉じられるのは/)
+  assert.match(AGENT_TOOLS.find((t) => t.name === 'sai_sessions')!.description, /sai_archive で閉じられる/, '仕分けたあとに閉じる道具があることを一覧の説明に書く')
 })

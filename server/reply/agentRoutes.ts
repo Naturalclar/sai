@@ -994,5 +994,5 @@ export function createAgentRoutes(ctx: AgentRoutesContext) {
     return json(res, payload)
   }
 
-  return { agentRefusal, agentFrom, holdingsOf, startAskRefusal, messageCompactOf, agentSessions, agentSend, drainBacklog, scheduleBacklog, pendingRepliesOf, afterOf, agentResult, agentInbox, agentWaitingOf, agentWait, agentActivityOf, agentStop, agentCheck }
+  return { agentRefusal, agentFrom, holdingsOf, agentHoldingsOf, startAskRefusal, messageCompactOf, agentSessions, agentSend, drainBacklog, scheduleBacklog, pendingRepliesOf, afterOf, agentResult, agentInbox, agentWaitingOf, agentWait, agentActivityOf, agentStop, agentCheck }
 }

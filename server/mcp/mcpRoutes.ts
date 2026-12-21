@@ -33,7 +33,6 @@ import { entityId } from '../../shared/entity.ts'
 import { eventKind } from '../../shared/events.ts'
 import { FREE_NOTE, holdingLabel, START_ASK_NOTE } from '../../shared/holding.ts'
 import { isRemoteHost } from '../../shared/host.ts'
-import { isArchivedAt } from '../../shared/meta.ts'
 import { modeName, modeRefusesMcpSend, modeSkipsRules, replyModeOf, skipModeInArgs } from '../../shared/permissions.ts'
 import { stepLabel } from '../../shared/progress.ts'
 import { replyBlockedReason } from '../../shared/reply.ts'
@@ -42,10 +41,9 @@ import { AGENT_POLL_MS, QUEUE_DAYS } from '../appContext.ts'
 import type { AppContext } from '../appContext.ts'
 import type { Identity } from '../auth.ts'
 import { selfHost } from '../host.ts'
-import { archiveEvidence } from '../meta/meta.ts'
+import { archiveWithSnapshot } from '../meta/meta.ts'
 import { readSessionCounts, usageSnapshot } from '../local/usageSnapshot.ts'
 import type { ReviewSnapshot } from '../local/reviewSnapshot.ts'
-import { recentDates } from '../rows/aggregate.ts'
 import { mcpAccess, normalizeOrigin, unattendedListed } from './access.ts'
 import type { McpAccess } from './access.ts'
 import { handleRpc, protocolVersionOk, textResult } from './protocol.ts'
@@ -197,14 +195,7 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter; 
         const { sessions } = await store.sessions(QUEUE_DAYS)
         const target = sessions.find((s) => s.id === id)
         if (!target?.rows_by_day) return textResult('そのセッションは見つかりません（sai_sessions の id を渡してください）', true)
-        const snapshot = { since: recentDates(QUEUE_DAYS, requestedAt).at(-1)!, rows_by_day: target.rows_by_day }
-        const previous = await ctx.metaStore.get(id)
-        const evidence = previous?.archive_snapshot && await archiveEvidence(store, [target], { [id]: previous })
-        await ctx.metaStore.update(id, (meta) => {
-          const archived = isArchivedAt(meta, (meta.archive_snapshot && evidence?.byId.get(id)) || target)
-          if (archived && meta.archive_snapshot) return meta
-          return { ...meta, archived_at: archived ? meta.archived_at : requestedAt.toISOString(), archive_snapshot: snapshot }
-        })
+        await archiveWithSnapshot(store, ctx.metaStore, target, QUEUE_DAYS, requestedAt)
         return textResult(`アーカイブしました: ${id}`)
       },
     },

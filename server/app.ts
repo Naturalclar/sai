@@ -161,6 +161,7 @@ import { READ_MARKS_FILE, ReadStore } from './meta/reads.ts'
 import { SUGGESTIONS_FILE, SuggestionStore } from './mcp/suggestions.ts'
 import { START_DRAFTS_FILE, StartDraftStore } from './reply/startDrafts.ts'
 import { createStartRoutes } from './reply/startRoutes.ts'
+import { createArchiveRoutes } from './reply/archiveRoutes.ts'
 import { liveStartDraft } from '../shared/startDraft.ts'
 import { liveManagerDraft } from '../shared/managerDraft.ts'
 import { stopMissing, stopMissingCandidate } from '../shared/stopMissing.ts'
@@ -372,6 +373,8 @@ const AGENT_LOOP_PATH = '/api/agent/loop'
 const AGENT_WAIT_FOR_PATH = '/api/agent/wait-for'
 /** `sai_start`（#892）。エージェントが新しい worktree と新しいセッションの案を置く口（置くだけ） */
 const AGENT_START_PATH = '/api/agent/start'
+/** `sai_archive`（#963）。エージェントが同じリポジトリのセッションを閉じる（アーカイブする）口 */
+const AGENT_ARCHIVE_PATH = '/api/agent/archive'
 /** 人が新しいセッションの案を片付ける口（#892）。`POST /api/sessions/<id>/start-draft`。同一オリジンのみ */
 const START_DRAFT_SUFFIX = '/start-draft'
 /** 処理中のターンを止める口（#384）。`POST /api/sessions/<id>/interrupt`。同一オリジンのみ */
@@ -3765,7 +3768,7 @@ export function createApp(
    * （忘れたら量の差では断らない）。別のリポジトリの相手の量は一覧に出していないので、覚えない
    */
   const seenContext = new Map<string, Map<string, number>>()
-  const { agentRefusal, agentFrom, holdingsOf, startAskRefusal, messageCompactOf, agentSessions, agentSend, drainBacklog, scheduleBacklog, pendingRepliesOf, afterOf, agentResult, agentInbox, agentWaitingOf, agentWait, agentActivityOf, agentStop, agentCheck } = createAgentRoutes({
+  const { agentRefusal, agentFrom, holdingsOf, agentHoldingsOf, startAskRefusal, messageCompactOf, agentSessions, agentSend, drainBacklog, scheduleBacklog, pendingRepliesOf, afterOf, agentResult, agentInbox, agentWaitingOf, agentWait, agentActivityOf, agentStop, agentCheck } = createAgentRoutes({
     store,
     run,
     launching,
@@ -3859,6 +3862,9 @@ export function createApp(
 
   // ---- 新しいセッションの案（#892 の段階 1）: 中身は `server/reply/startRoutes.ts`。置くだけで、作って始めるのは人が押したときの今の道
   const { agentStart, startDraftAction } = createStartRoutes({ ...ctx, startDrafts, worktreeAddable: addWorktreeTo !== null })
+
+  // ---- セッションを閉じる（#963。`sai_archive`）: 中身は `server/reply/archiveRoutes.ts`。同じリポジトリの、回っていない・作りかけの無いものだけ
+  const { agentArchive } = createArchiveRoutes({ ...ctx, agentHoldingsOf, explainSessionIds: () => explainSessions.sessionIds() })
 
   // ---- tailnet から MCP で呼ぶ口（#312）: 中身は `server/mcp/mcpRoutes.ts`（#809）。状態の持ち主はここのまま
 
@@ -4606,7 +4612,7 @@ export function createApp(
     // 「設定は PUT」「預かった返信の再開は POST、取り消しは DELETE」「成果の確認済み（#903）は PUT」だけ。それ以外は GET / HEAD のみ
     const writable =
       (method === 'POST' &&
-        (isNewSession || isWorkspaces || isAuthCheck || isAuthLogin || isReply || isReview || isFork || isPrReview || isPrBrief || isPrExplain || isAsk || isAnswer || isAttachUpload || isQueue || isDigestFeedback || isSuggestion || isStartDraft || path === USAGE_REFRESH_PATH || path === AGENT_SEND_PATH || path === AGENT_LOOP_PATH || path === AGENT_WAIT_FOR_PATH || path === AGENT_START_PATH || isAgentStop || isInterrupt || isCodexConfig || loopSuffix !== undefined || waitSuffix !== undefined)) ||
+        (isNewSession || isWorkspaces || isAuthCheck || isAuthLogin || isReply || isReview || isFork || isPrReview || isPrBrief || isPrExplain || isAsk || isAnswer || isAttachUpload || isQueue || isDigestFeedback || isSuggestion || isStartDraft || path === USAGE_REFRESH_PATH || path === AGENT_SEND_PATH || path === AGENT_LOOP_PATH || path === AGENT_WAIT_FOR_PATH || path === AGENT_START_PATH || path === AGENT_ARCHIVE_PATH || isAgentStop || isInterrupt || isCodexConfig || loopSuffix !== undefined || waitSuffix !== undefined)) ||
       (method === 'DELETE' && (isQueue || isHistoryIcon || loopSuffix === '/loop')) ||
       (method === 'PUT' && (isMeta || isRead || isProfile || isSettings || isAgentCheck)) ||
       ((method === 'PUT' || method === 'DELETE') && (isIcon || isProfileIcon))
@@ -4659,6 +4665,10 @@ export function createApp(
         if (path === AGENT_START_PATH) {
           if (method !== 'POST') return error(res, 405, 'method not allowed')
           return await agentStart(req, res)
+        }
+        if (path === AGENT_ARCHIVE_PATH) {
+          if (method !== 'POST') return error(res, 405, 'method not allowed')
+          return await agentArchive(req, res)
         }
         if (path === AGENT_SEND_PATH) {
           if (method !== 'POST') return error(res, 405, 'method not allowed')

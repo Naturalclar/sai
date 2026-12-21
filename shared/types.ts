@@ -382,6 +382,24 @@ export interface AgentStartResponse {
   draft: StartDraft
 }
 
+/** `POST /api/agent/archive`（`sai_archive`。#963）の body。`ids` は id か呼び名。**届くのは送り元と同じリポジトリのセッションだけ** */
+export interface AgentArchiveRequest {
+  from: string
+  ids: string[]
+}
+
+/**
+ * アーカイブしなかった理由（#963。文は `shared/agentArchive.ts` の `ARCHIVE_SKIP_LABEL`）。
+ * `HoldingWhy` のうち `pr`（マージ前の PR があるだけ）以外は、そのまま理由にする
+ */
+export type ArchiveSkip = 'self' | 'not_found' | 'ambiguous' | 'other_repo' | 'archived' | 'remote' | 'explain' | Exclude<HoldingWhy, 'pr'>
+
+/** `POST /api/agent/archive` の応答。`asked` は渡された文字のまま */
+export interface AgentArchiveResponse {
+  archived: { asked: string; id: string; name: string }[]
+  skipped: { asked: string; id?: string; name?: string; why: ArchiveSkip }[]
+}
+
 /** `POST /api/sessions/<id>/start-draft`（案を片付ける。始めた・捨てた）の body。`at` が置いてあるものと違えば何もしない */
 export interface StartDraftActionRequest {
   at: number

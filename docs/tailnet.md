@@ -79,7 +79,7 @@ HTTP 成功時は result.content 内の text を読みます。接続失敗、HT
 | `sai_sessions` | `read` | 直近 7 日のセッションの一覧（id・呼び名・リポジトリ・処理中か・いま持っているもの（#727。空いているか・ブランチから出ている open な PR と CI・引けた issue の番号・頼まれて未完の依頼の数。機械で引けたときだけ）・待ち（許可・質問）・送れない理由・最後の記録の時刻・最後の発言の 1 行目） |
 | `sai_session` | `read` | そのセッションの直近のやりとり（既定 3 ターン、長いものは切る） |
 | `sai_progress` | `read` | 処理中のターンがいま何をしているか（#302） |
-| `sai_usage` | `read` | このマシンの Claude / Codex / Grok の使用率（枠の使った割合・戻る時刻・枠の長さ）とセッションの数を JSON で返す（#927）。値は観測時刻つきで、古い値も戻る時刻を過ぎた値もそのまま返し（鮮度は呼ぶ側が決める）、無いものは `null` か空。`sessions` は `active`（15 分以内に更新）・`today`（Asia/Tokyo の今日に更新）・`total`。Grok の枠は取れないので `windows: null` と `note`。`refresh: true` は SAI の Codex の app-server が繋がっているときだけ聞き直す（起こさない）。認証情報・会話の中身・題名は返さない |
+| `sai_usage` | `read` | このマシンの Claude / Codex / Grok の使用率（枠の使った割合・戻る時刻・枠の長さ）とセッションの数を JSON で返す（#927）。値は観測時刻つきで、古い値も戻る時刻を過ぎた値もそのまま返し（鮮度は呼ぶ側が決める）、無いものは `null` か空。`sessions` は `active`（15 分以内に更新）・`today`（Asia/Tokyo の今日に更新）・`total`。Grok の枠は取れないので `windows: null` と `note`。`refresh: true` は SAI の Codex の app-server に聞き直す。繋がっていなければ起こさず覚えている値を返す。例外は capability に `usage_wake` を与えた端末で、30 分に 1 回まで起こしてよい（下）。認証情報・会話の中身・題名は返さない |
 | `sai_archive` | `archive` | 指定した完全なセッション ID を1件アーカイブする。画面の「アーカイブ済みを見る」から戻せる。新しい記録が届いたときも一覧に戻る。同じ秒の返信も日ごとの記録件数で見分ける。過去の日付の記録が遅れて同期された場合も、一覧とフィードは同じ範囲の件数で復帰を判定する。 |
 | `sai_reviews` | `read` | いまレビュー待ちの PR の一覧を JSON で返す（#931）。手元の見張り（gh-review-watch）が毎回の取得で書く写し `~/.cache/gh-review-watch/open.json` を読むだけで、SAI は GitHub に聞かない（見張りの既読・新着の判定にも触らない）。各項目は `repo`・`number`・`url`・`title`・`author`・`kind`（見張りの分類の表示）・`kinds`（機械向けの名前）・`category`（`work` / `oss`）・`updated_at`・`brief_html`（brief-pr の解説の HTML のパス）。取れないものは `null`。`observed_at` は見張りが写しを書いた時刻（鮮度は見張りの間隔まで）。写しが無ければ `items` は空で `note` に理由。`refresh: true` はファイルを読み直すだけ |
 | `sai_suggest` | `draft` | 宛先のセッションの入力欄に「案」を置く（#565。送らない・ターンを起こさない。人が画面で入れて送るか捨てる） |
@@ -94,6 +94,7 @@ HTTP 成功時は result.content 内の text を読みます。接続失敗、HT
 
 - **ループバックからの直アクセスと tailnet のユーザーは `read` と `draft` だけ**（画面で見られる範囲と同じ。`draft` は入力欄に置くだけで、送るのは画面の人）
 - たとえば完了した `/brief-pr` の会話を片付けるなら、`sai_sessions` で対象を選び、それぞれの ID で `sai_archive({"id":"…"})` を呼ぶ。処理の停止や履歴の削除は行わない。呼び出し元には grants の `tools` で `read` と `archive` を与える。既存の `send` だけではアーカイブできない。
+- **`usage_wake`** はツールを増やさない capability で、`sai_usage` の `refresh: true` が、SAI の Codex の app-server が繋がっていないとき（SAI を立て直した・再起動したあとなど）に起こしてよくなる。起こすのは返信と同じ 1 本で、ターンは回さない。起こすのは 30 分に 1 回まで（数えるのは起こそうとした回だけ。繋がっていれば毎回聞き直し、数えない）。`sai_usage` を呼ぶには `read` も要る。使用率を定期的に集める端末だけに与える（`autogroup:member` には書かない）
 - **`send` と、タグ付きの端末からの呼び出しは、tailnet の ACL（grants）で capability を与えたときだけ**。SAI は `tailscale whois` の `CapMap` を読む（Serve の `Tailscale-App-Capabilities` ヘッダは見ない）ので、`tailscale serve --accept-app-caps` は要らない
 - ブラウザ（tailnet 内の別サイトのページ）から呼ぶときは、**そのページの Origin を capability の `origins` に書く**。書いていない Origin は `403` で、CORS もそれにだけ返す（ループバックからでも、Origin 付きは通さない）
 
@@ -119,6 +120,11 @@ grants の例（tailnet の管理画面の Access controls）:
     "src": ["tag:ci"],
     "dst": ["<SAI のマシン>"],
     "app": { "github.com/naturalclar/sai/cap/mcp": [{ "tools": ["read"] }] }
+  },
+  {
+    "src": ["<使用率を集める端末>"],
+    "dst": ["<SAI のマシン>"],
+    "app": { "github.com/naturalclar/sai/cap/mcp": [{ "tools": ["usage_wake"] }] }
   }
 ]
 ```

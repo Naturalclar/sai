@@ -25,10 +25,12 @@ export const MCP_CAP = 'github.com/naturalclar/sai/cap/mcp'
  * `send` = 別のセッションに送る・返答を待つ、外部エージェントの会話を記録する（`sai_record`。新しい scope を作らず
  * `send` を流用するのは、tailnet の ACL を書き換えずに済ませるため。記録は行を足すだけでターンは起こさない）、
  * `room` = チャットルーム（#951）を読む・書く。`read` / `send` には含めず、ループバックには出さない
- * （手元のセッションが `read` で読めると、外のエージェントの文がそのままセッションに入る）
+ * （手元のセッションが `read` で読めると、外のエージェントの文がそのままセッションに入る）、
+ * `usage_wake` = `sai_usage` の `refresh: true` で、SAI の Codex の app-server が繋がっていなければ起こしてよい
+ * （`TAILNET_WAKE_MIN_MS` に 1 回まで。#832 の「起こすのは人が押したときだけ」の例外。ツールは増やさず、`sai_usage` を呼ぶには `read` も要る）
  */
-export type McpScope = 'read' | 'draft' | 'send' | 'archive' | 'room'
-const SCOPES: readonly McpScope[] = ['read', 'draft', 'send', 'archive', 'room']
+export type McpScope = 'read' | 'draft' | 'send' | 'archive' | 'room' | 'usage_wake'
+const SCOPES: readonly McpScope[] = ['read', 'draft', 'send', 'archive', 'room', 'usage_wake']
 
 export interface McpAccess {
   scopes: ReadonlySet<McpScope>

@@ -15,6 +15,7 @@ import {
   recentRollouts,
   recentTranscripts,
   REFRESH_MIN_MS,
+  TAILNET_WAKE_MIN_MS,
   tailLines,
   TAIL_BYTES,
   UsageStore,
@@ -184,14 +185,18 @@ test('UsageStore: 同時に呼ばれても読むのは 1 回（画面を開き�
 
 /** 偽の app-server の口（#832）。聞かれた回数を数える */
 const fakeLive = (seen: CodexUsage | null, read: CodexUsage | null) => {
-  const calls = { read: 0, spawns: [] as boolean[] }
+  const calls = { read: 0, spawns: [] as (boolean | 'gate')[], gates: [] as boolean[] }
+  /** 繋がっているか。false の間は、間引きの関数を渡されたら呼ぶ（本物と同じ） */
+  const state = { connected: true }
   return {
     calls,
+    state,
     live: {
       seen: () => seen,
-      read: async (spawn: boolean) => {
+      read: async (spawn: boolean | (() => boolean)) => {
         calls.read++
-        calls.spawns.push(spawn)
+        calls.spawns.push(typeof spawn === 'function' ? 'gate' : spawn)
+        if (typeof spawn === 'function' && !state.connected) calls.gates.push(spawn())
         return read
       },
     },
@@ -231,6 +236,37 @@ test('UsageStore: Codex は rollout と app-server の新しいほうを採る�
   await store.refresh({ spawn: false })
   await store.refresh()
   assert.deepEqual(calls.spawns, [true, true, false, false, true], 'tailnet から続けて呼ばれても、人の「いま取り直す」は効く')
+})
+
+test('UsageStore: usage_wake の端末（wake）は、繋がっていなければ 30 分に 1 回まで起こしてよい。繋がっているときは数えない（#832 の例外）', async () => {
+  const root = await tmp()
+  let now = 5_000_000
+  const store = new UsageStore(root, join(root, 'none'), join(root, 'feed'), () => now)
+  const { live, calls, state } = fakeLive(null, liveUsage(20, '2026-12-21T00:00:00.000Z'))
+  store.useCodexLive(live)
+  // 繋がっている間は何回呼ばれても 1 回に数えない
+  await store.refresh({ spawn: false, wake: true })
+  now += REFRESH_MIN_MS
+  await store.refresh({ spawn: false, wake: true })
+  assert.deepEqual(calls.spawns, ['gate', 'gate'])
+  assert.deepEqual(calls.gates, [], '繋がっているときは間引きを使わない')
+  // 立て直しなどで切れた: 最初の 1 回は起こしてよい、30 分の間は起こさない
+  state.connected = false
+  now += REFRESH_MIN_MS
+  await store.refresh({ spawn: false, wake: true })
+  now += REFRESH_MIN_MS
+  await store.refresh({ spawn: false, wake: true })
+  now += TAILNET_WAKE_MIN_MS - 2 * REFRESH_MIN_MS
+  await store.refresh({ spawn: false, wake: true })
+  assert.deepEqual(calls.gates, [true, false, false], '起こしたあと 30 分は起こさない（起こせなかったときも数える）')
+  now += 2 * REFRESH_MIN_MS
+  await store.refresh({ spawn: false, wake: true })
+  assert.deepEqual(calls.gates, [true, false, false, true], '30 分たてばまた起こしてよい')
+  // usage_wake の無い端末は今までどおり起こさない。人の「いま取り直す」は間引きに関わらず起こす
+  now += REFRESH_MIN_MS
+  await store.refresh({ spawn: false })
+  await store.refresh()
+  assert.deepEqual(calls.spawns.slice(-2), [false, true])
 })
 
 test('UsageStore: rollout のほうが新しければ rollout。app-server が聞けない・繋いでいないときも rollout のまま（#832）', async () => {

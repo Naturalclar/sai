@@ -738,6 +738,24 @@ test('readRateLimits({ spawn: false }): 繋いでいなければ起こさず覚�
   assert.equal(connects, 1)
 })
 
+test('readRateLimits({ spawn: 関数 }): 繋いでいないときだけ関数に聞き、true のときだけ起こす（usage_wake の端末。#832 の例外）', async () => {
+  let connects = 0
+  const connection = new FakeConnection()
+  const app = new CodexAppServer(async () => {
+    connects++
+    return connection
+  }, () => Date.parse('2026-12-21T00:00:00Z'))
+  connection.rateLimitsResult = limitsAnswer(4)
+  let asked = 0
+  assert.equal(await app.readRateLimits({ spawn: () => (asked++, false) }), null)
+  assert.deepEqual([asked, connects], [1, 0], '断られたら起こさない')
+  assert.equal((await app.readRateLimits({ spawn: () => (asked++, true) }))?.primary.used_percent, 4)
+  assert.deepEqual([asked, connects], [2, 1], '許されたら起こして聞く')
+  connection.rateLimitsResult = limitsAnswer(6)
+  assert.equal((await app.readRateLimits({ spawn: () => (asked++, false) }))?.primary.used_percent, 6)
+  assert.deepEqual([asked, connects], [2, 1], '繋いでいれば関数に聞かない（間引きの 1 回を使わない）')
+})
+
 test('readRateLimits: app-server を起こせなくても落とさず、覚えている値を返す（#832。codex が無い環境）', async () => {
   const app = new CodexAppServer(async () => {
     throw new Error('spawn codex ENOENT')

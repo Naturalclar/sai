@@ -38,6 +38,11 @@ export const CLAUDE_WINDOW_MS = 8 * 24 * 60 * 60 * 1000
 export const CACHE_MS = 30_000
 /** 「いま取り直す」（#832）で app-server に聞く間隔の下限。続けて押されても、この間は聞き直さずに覚えている値を使う */
 export const REFRESH_MIN_MS = 10_000
+/**
+ * tailnet の `sai_usage` の `refresh: true` が、`usage_wake` の端末から呼ばれたときに app-server を起こしてよい間隔（#832 の例外）。
+ * 数えるのは実際に起こそうとした回だけ（繋がっているときは数えない）。サーバを立て直すと数え直す
+ */
+export const TAILNET_WAKE_MIN_MS = 30 * 60_000
 
 /** Codex の app-server の使用率（#832。`CodexApp` の 2 つの口）。聞きに行くのは `read()` だけ */
 export interface CodexLiveUsage {
@@ -47,7 +52,7 @@ export interface CodexLiveUsage {
    * いま聞く。聞けなければ `seen()` と同じものを返す。`spawn` が true（人が押したとき）だけ、繋いでいなければ app-server を起こす。
    * false（tailnet の `sai_usage`。#927）は繋いでいるときだけ聞く
    */
-  read(spawn: boolean): Promise<CodexUsage | null>
+  read(spawn: boolean | (() => boolean)): Promise<CodexUsage | null>
 }
 
 /** `~` 始まりを展開する。CODEX_HOME は人が書く値なので（server/reply/codex.ts と同じ扱い） */
@@ -245,6 +250,8 @@ export class UsageStore {
   private askedAt = -Infinity
   /** 最後に起こさない口（tailnet の `sai_usage`。#927）で聞いた時刻。人の口の間引きとは別に数える */
   private quietAskedAt = -Infinity
+  /** `usage_wake` の端末からの取り直しで、最後に app-server を起こそうとした時刻（`TAILNET_WAKE_MIN_MS` の間引き） */
+  private wokeAt = -Infinity
 
   // パラメータプロパティは server/tsconfig.json の erasableSyntaxOnly で使えないので、素直に代入する。
   // 置き場には既定値を持たせない（#275）。持たせるとテストが省略したときに本物のホームを黙って読み、
@@ -282,7 +289,8 @@ export class UsageStore {
    * 「いま取り直す」（#832。人が押したときだけ）。キャッシュを捨てて読み直し、Codex の app-server に使用率を聞く（繋いでいなければ起こす）。
    * Claude は聞く口が無い（使用率のためだけの `-p` は作らない）ので、ファイルを読み直すだけ
    */
-  async refresh(opts: { spawn?: boolean } = {}): Promise<UsageResponse> {
+  async refresh(opts: { spawn?: boolean; wake?: boolean } = {}): Promise<UsageResponse> {
+    // `wake`（tailnet の `usage_wake` の端末）は起こさない口の 1 つ。繋がっていなければ、30 分に 1 回まで起こしてよい
     const spawn = opts.spawn !== false
     // 読みかけがあれば、それが終わってから読み直す（古い読みを返さない）
     await this.pending?.catch(() => {})
@@ -292,13 +300,22 @@ export class UsageStore {
     const ask = at - last >= REFRESH_MIN_MS || at < last
     if (ask && spawn) this.askedAt = at
     if (ask && !spawn) this.quietAskedAt = at
-    this.pending = this.read(at, ask, spawn).finally(() => {
+    const how: boolean | (() => boolean) = spawn || (opts.wake === true ? () => this.mayWake() : false)
+    this.pending = this.read(at, ask, how).finally(() => {
       this.pending = null
     })
     return this.pending
   }
 
-  private async read(at: number, ask: boolean, spawn = false): Promise<UsageResponse> {
+  /** 起こしてよいか。よければ時刻を書く（聞く前に書く。起こせなかった・聞けなかったときも 1 回に数える） */
+  private mayWake(): boolean {
+    const at = this.now()
+    if (at - this.wokeAt < TAILNET_WAKE_MIN_MS && at >= this.wokeAt) return false
+    this.wokeAt = at
+    return true
+  }
+
+  private async read(at: number, ask: boolean, spawn: boolean | (() => boolean) = false): Promise<UsageResponse> {
     const live = this.codexLive
     // 割合（ステータスライン）と「上限中」（transcript）は出どころが別なので、両方読んで重ねる
     const [rollout, appServer, statusLine, replies, limited] = await Promise.all([

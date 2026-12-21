@@ -254,6 +254,13 @@
 - 取り方は 3 つ考えた: 見張りが一覧の写しを書いて SAI が読む（A）、SAI が見張りのスクリプトを呼ぶ（B）、SAI が `gh api` で引く（C）。B は SAI から別のリポジトリのファイルを実行することになり、C は取得と分類を写すうえ「外に問い合わせる `gh` は決まった形だけ」「並べるのは記録で知っている repo だけ」を変える。人の決定で A にした。SAI は GitHub に聞かないので、叩きすぎの心配は見張りの間隔のまま。
 - scope は `sai_usage` と同じ `read`。PR の番号・題名・作者・URL で、会話の中身も認証情報も含まない。
 
+### 2 つ目の tailscaled をやめ、tsnet-node でノードをプロセスに埋め込んだ（#959 のあと）
+
+- #959 の形は、Homebrew の tailscaled を userspace で常駐させ（LaunchAgent）、`sai-mcp.mjs` をその `127.0.0.1` の HTTP プロキシ越しに送らせていた。常駐のデーモンが 1 つ増え、プロキシのポートも 1 つ開く
+- tsnet を TypeScript から使えるライブラリ（tsnet-node。libtailscale を koffi で呼ぶ）ができ、Mac mini で `agent-duet`（`tag:agent-duet`）として入って HTTPS で `/mcp` を呼び、`sai_room_threads` が `you=duet` で読めることを人が確かめたので、人の決定でそちらに替えた。中継のプロセスがノードを抱えるので、デーモンもポートも要らない（最初に Go の tsnet で作った形と同じ性質を、TypeScript のまま得た）
+- `sai-mcp.mjs` は #959 の前の依存ゼロの形に戻し（`--proxy` などを外した）、tsnet-node を使う中継は別のファイル `sai-mcp-tsnet.ts` にした。ほかのマシンに 1 ファイルだけ置く使い方を、ネイティブの依存で重くしないため
+- 送るたびにタグを確かめ直す決まり（#959 のレビューの指摘）はそのまま持ってきた
+
 ### 同じマシンのエージェントを 2 つ目の tailscaled の端末にした（#954 のあと）
 
 - `duet` を動かすのは SAI と同じ Mac mini の Claude Code にしたい（Claude Duet はクラウドで動くので、そのマシンの Claude Code に `remote-control` で頼む）。そのままだとループバック（ルームは使えない）か、人のログインの端末（人の `read` / `draft` が付き、名前も人と同じ）になる

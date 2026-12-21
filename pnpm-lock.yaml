@@ -14,6 +14,9 @@ importers:
       react-dom:
         specifier: ^19.1.0
         version: 19.2.8(react@19.2.8)
+      tsnet-node:
+        specifier: 0.1.0
+        version: 0.1.0
     devDependencies:
       '@types/node':
         specifier: ^22.15.0
@@ -667,6 +670,9 @@ packages:
     engines: {node: '>=6'}
     hasBin: true
 
+  koffi@2.16.4:
+    resolution: {integrity: sha512-EE31wJCADvsUntlzrbWvSh9Eii6hRJRWYSREWqWnKT+f3j0PWt7cFp7Gzb6FKtEk/yBIJu/HxfzfDl+FcDp1Sg==}
+
   lru-cache@5.1.1:
     resolution: {integrity: sha512-KpNARQA3Iwv+jTA0utUVVbrh+Jlrr1Fv0e56GGzAFOXN7dk/FviaDW8LHmK52DlcH4WP2n6gI8vN1aesBFgo9w==}
 
@@ -739,6 +745,31 @@ packages:
     resolution: {integrity: sha512-wXR/dYpcqKmfWpEdZjiKJOwCNFndD0DMnrW/cYjVGttEkBfVgcLFHoNrlj47mjOVic9yyNu65alsgF4NQyTa2g==}
     engines: {node: '>=12.0.0'}
 
+  tsnet-node-darwin-arm64@0.1.0:
+    resolution: {integrity: sha512-BZTDtxRjXBU7AXHjdhB+4Ul4tzTRtYzPPZsy4E8KUzciRi6vNjxm11PvhM4goG0hQ6e2sXTiB/1G6VPYHyJ3rg==}
+    cpu: [arm64]
+    os: [darwin]
+
+  tsnet-node-darwin-x64@0.1.0:
+    resolution: {integrity: sha512-0klzdQINUGsip65MSpJZ5vQu2pMQMeUMlKifQLWhOysIjmCSSwoZEzcKBns4glzeNeNDw8eiM6B+wSKaUU7FUg==}
+    cpu: [x64]
+    os: [darwin]
+
+  tsnet-node-linux-arm64@0.1.0:
+    resolution: {integrity: sha512-XXp0ZA266mkz8Qij7b/VHJ07oHlP6z9h4sgD4GAw0LKJzvv2HQwF2DlmvXen5Yducb+Hd9rpRO5bfoiDosQr8g==}
+    cpu: [arm64]
+    os: [linux]
+
+  tsnet-node-linux-x64@0.1.0:
+    resolution: {integrity: sha512-cnKxQIZ12MknjeTr5eJz6hjzAeg+HmC7xYLuwh29bCpaoLuWMAvCvc/h8o+8mV2Xpo7h9z8SfpiaWinPzU62sg==}
+    cpu: [x64]
+    os: [linux]
+
+  tsnet-node@0.1.0:
+    resolution: {integrity: sha512-E2Kta0r7Zc4RWDNOUv1m8OD9UJwPh9uQ5pLAJHx9UeKfgh+7/khxXdBKnyvwlMIgOfiqZGJ8EqFTKC4q2tfdHw==}
+    engines: {node: '>=22.18'}
+    os: [linux, darwin]
+
   typescript@5.9.3:
     resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
     engines: {node: '>=14.17'}
@@ -746,6 +777,10 @@ packages:
 
   undici-types@6.21.0:
     resolution: {integrity: sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==}
+
+  undici@7.30.5:
+    resolution: {integrity: sha512-i3Q7zyqV+qOwVSWUtILr0mXTQt0oUevFobbyCKiQ2MZKgYufbel4+RtdTcfvFt89g0kIaLkTzuYsNZNrUNnwHA==}
+    engines: {node: '>=20.18.1'}
 
   update-browserslist-db@1.3.2:
     resolution: {integrity: sha512-UQ+MSxlhRm1bzjhU+DcuXfjFO1FzNtqhK5+9Yvlp90ItDLk5vT932A0rFu619nf7RVS+Y/VeaUW1jaRDqZ8VJw==}
@@ -1259,6 +1294,8 @@ snapshots:
 
   json5@2.2.3: {}
 
+  koffi@2.16.4: {}
+
   lru-cache@5.1.1:
     dependencies:
       yallist: 3.1.1
@@ -1353,9 +1390,33 @@ snapshots:
       fdir: 6.5.0(picomatch@4.0.7)
       picomatch: 4.0.7
 
+  tsnet-node-darwin-arm64@0.1.0:
+    optional: true
+
+  tsnet-node-darwin-x64@0.1.0:
+    optional: true
+
+  tsnet-node-linux-arm64@0.1.0:
+    optional: true
+
+  tsnet-node-linux-x64@0.1.0:
+    optional: true
+
+  tsnet-node@0.1.0:
+    dependencies:
+      koffi: 2.16.4
+      undici: 7.30.5
+    optionalDependencies:
+      tsnet-node-darwin-arm64: 0.1.0
+      tsnet-node-darwin-x64: 0.1.0
+      tsnet-node-linux-arm64: 0.1.0
+      tsnet-node-linux-x64: 0.1.0
+
   typescript@5.9.3: {}
 
   undici-types@6.21.0: {}
+
+  undici@7.30.5: {}
 
   update-browserslist-db@1.3.2(browserslist@4.28.8):
     dependencies:

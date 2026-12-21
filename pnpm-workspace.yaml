@@ -3,3 +3,13 @@ packages:
 
 allowBuilds:
   esbuild: true
+  # tsnet-node（feed/mcp/sai-mcp-tsnet.ts）の FFI。install でこのマシン向けの prebuild を選ぶ
+  koffi: true
+
+# tsnet-node は出たばかりで、pnpm の「出てすぐの版は入れない」の待ちに当たるので外す（作者は Jesse）
+minimumReleaseAgeExclude:
+  - tsnet-node-darwin-arm64@0.1.0
+  - tsnet-node-darwin-x64@0.1.0
+  - tsnet-node-linux-arm64@0.1.0
+  - tsnet-node-linux-x64@0.1.0
+  - tsnet-node@0.1.0

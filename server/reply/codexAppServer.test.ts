@@ -756,6 +756,26 @@ test('readRateLimits({ spawn: 関数 }): 繋いでいないときだけ関数に
   assert.deepEqual([asked, connects], [2, 1], '繋いでいれば関数に聞かない（間引きの 1 回を使わない）')
 })
 
+test('readRateLimits: 繋ぎかけのときは、関数にも聞かず、その接続を待って聞く（2 本目を起こさない）', async () => {
+  let connects = 0
+  let open: (c: FakeConnection) => void = () => {}
+  const connection = new FakeConnection()
+  connection.rateLimitsResult = limitsAnswer(8)
+  const app = new CodexAppServer(() => {
+    connects++
+    return new Promise<FakeConnection>((resolve) => (open = resolve))
+  }, () => Date.parse('2026-12-21T00:00:00Z'))
+  const first = app.readRateLimits()
+  await new Promise((r) => setImmediate(r))
+  let asked = 0
+  const second = app.readRateLimits({ spawn: () => (asked++, false) })
+  const quiet = app.readRateLimits({ spawn: false })
+  open(connection)
+  const got = await Promise.all([first, second, quiet])
+  assert.deepEqual(got.map((u) => u?.primary.used_percent), [8, 8, 8])
+  assert.deepEqual([asked, connects], [0, 1])
+})
+
 test('readRateLimits: app-server を起こせなくても落とさず、覚えている値を返す（#832。codex が無い環境）', async () => {
   const app = new CodexAppServer(async () => {
     throw new Error('spawn codex ENOENT')

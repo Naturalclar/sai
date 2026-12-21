@@ -94,7 +94,7 @@ HTTP 成功時は result.content 内の text を読みます。接続失敗、HT
 
 - **ループバックからの直アクセスと tailnet のユーザーは `read` と `draft` だけ**（画面で見られる範囲と同じ。`draft` は入力欄に置くだけで、送るのは画面の人）
 - たとえば完了した `/brief-pr` の会話を片付けるなら、`sai_sessions` で対象を選び、それぞれの ID で `sai_archive({"id":"…"})` を呼ぶ。処理の停止や履歴の削除は行わない。呼び出し元には grants の `tools` で `read` と `archive` を与える。既存の `send` だけではアーカイブできない。
-- **`usage_wake`** はツールを増やさない capability で、`sai_usage` の `refresh: true` が、SAI の Codex の app-server が繋がっていないとき（SAI を立て直した・再起動したあとなど）に起こしてよくなる。起こすのは返信と同じ 1 本で、ターンは回さない。起こすのは 30 分に 1 回まで（数えるのは起こそうとした回だけ。繋がっていれば毎回聞き直し、数えない）。`sai_usage` を呼ぶには `read` も要る。使用率を定期的に集める端末だけに与える（`autogroup:member` には書かない）
+- **`usage_wake`** はツールを増やさない capability で、`sai_usage` の `refresh: true` が、SAI の Codex の app-server が繋がっていないとき（SAI を立て直した・再起動したあとなど）に起こしてよくなる。起こすのは返信と同じ 1 本で、ターンは回さない。起こすのは 30 分に 1 回まで（数えるのは起こそうとした回だけ。繋がっていれば毎回聞き直し、数えない）。`sai_usage` を呼ぶには `read` も要る（タグ付きの端末は書いたものだけなので、`["read", "usage_wake"]` と書く）。使用率を定期的に集める端末だけに与える（`autogroup:member` には書かない）
 - **`send` と、タグ付きの端末からの呼び出しは、tailnet の ACL（grants）で capability を与えたときだけ**。SAI は `tailscale whois` の `CapMap` を読む（Serve の `Tailscale-App-Capabilities` ヘッダは見ない）ので、`tailscale serve --accept-app-caps` は要らない
 - ブラウザ（tailnet 内の別サイトのページ）から呼ぶときは、**そのページの Origin を capability の `origins` に書く**。書いていない Origin は `403` で、CORS もそれにだけ返す（ループバックからでも、Origin 付きは通さない）
 
@@ -124,7 +124,7 @@ grants の例（tailnet の管理画面の Access controls）:
   {
     "src": ["<使用率を集める端末>"],
     "dst": ["<SAI のマシン>"],
-    "app": { "github.com/naturalclar/sai/cap/mcp": [{ "tools": ["usage_wake"] }] }
+    "app": { "github.com/naturalclar/sai/cap/mcp": [{ "tools": ["read", "usage_wake"] }] }
   }
 ]
 ```

@@ -50,7 +50,8 @@ export interface CodexLiveUsage {
   seen(): CodexUsage | null
   /**
    * いま聞く。聞けなければ `seen()` と同じものを返す。`spawn` が true（人が押したとき）だけ、繋いでいなければ app-server を起こす。
-   * false（tailnet の `sai_usage`。#927）は繋いでいるときだけ聞く
+   * false（tailnet の `sai_usage`。#927）は繋いでいる（繋ぎかけを含む）ときだけ聞く。関数（`usage_wake` の端末）は、
+   * 繋いでいないときだけ呼び、true のときだけ起こす
    */
   read(spawn: boolean | (() => boolean)): Promise<CodexUsage | null>
 }
@@ -250,6 +251,8 @@ export class UsageStore {
   private askedAt = -Infinity
   /** 最後に起こさない口（tailnet の `sai_usage`。#927）で聞いた時刻。人の口の間引きとは別に数える */
   private quietAskedAt = -Infinity
+  /** 最後に `usage_wake` の端末の口で聞いた時刻。ほかの tailnet の口とも別に数える */
+  private wakeAskedAt = -Infinity
   /** `usage_wake` の端末からの取り直しで、最後に app-server を起こそうとした時刻（`TAILNET_WAKE_MIN_MS` の間引き） */
   private wokeAt = -Infinity
 
@@ -296,10 +299,11 @@ export class UsageStore {
     await this.pending?.catch(() => {})
     const at = this.now()
     // 間引きは人の口と tailnet の口（#927）で分ける。分けないと、10 秒より短い間隔で呼ばれ続けたときに人の「いま取り直す」が効かなくなる
-    const last = spawn ? this.askedAt : this.quietAskedAt
+    // `wake` も別に数える（ほかの端末が数秒前に呼んだだけで、起こしてよい端末の取り直しが覚えている値で終わらないように）
+    const lane = spawn ? 'askedAt' : opts.wake === true ? 'wakeAskedAt' : 'quietAskedAt'
+    const last = this[lane]
     const ask = at - last >= REFRESH_MIN_MS || at < last
-    if (ask && spawn) this.askedAt = at
-    if (ask && !spawn) this.quietAskedAt = at
+    if (ask) this[lane] = at
     const how: boolean | (() => boolean) = spawn || (opts.wake === true ? () => this.mayWake() : false)
     this.pending = this.read(at, ask, how).finally(() => {
       this.pending = null

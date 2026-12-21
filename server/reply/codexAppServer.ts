@@ -142,7 +142,7 @@ export interface CodexApp {
    * 使用率をいま聞く（#832。`account/rateLimits/read`）。**呼ぶのは人が「いま取り直す」を押したときだけ**（`UsageStore.refresh()`）。
    * 繋いでいなければ app-server を起こして聞く（返信と同じ 1 本。2026-10-29 の決め直し）。聞けない・形が違うときは
    * `rateLimitsSeen()` と同じものを返す。偽物は持たなくてよい。
-   * `spawn: false`（tailnet の `sai_usage` の `refresh`。#927）は、**繋いでいるときだけ**聞き、繋いでいなければ起こさずに `rateLimitsSeen()` を返す。
+   * `spawn: false`（tailnet の `sai_usage` の `refresh`。#927）は、**繋いでいる（繋ぎかけを含む。その接続を待って使う）ときだけ**聞き、繋いでいなければ起こさずに `rateLimitsSeen()` を返す。
    * 関数を渡すと、繋いでいないときにだけ呼び、true のときだけ起こす（`usage_wake` の端末の間引き。繋いでいるときは呼ばないので、間引きの 1 回を使わない）
    */
   readRateLimits?(opts?: { spawn?: boolean | (() => boolean) }): Promise<CodexUsage | null>

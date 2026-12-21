@@ -262,6 +262,12 @@ test('UsageStore: usage_wake の端末（wake）は、繋がっていなけれ�
   now += 2 * REFRESH_MIN_MS
   await store.refresh({ spawn: false, wake: true })
   assert.deepEqual(calls.gates, [true, false, false, true], '30 分たてばまた起こしてよい')
+  // ほかの端末が数秒前に呼んでいても、起こしてよい端末の取り直しは聞く（10 秒の間引きを別に数える）
+  now += TAILNET_WAKE_MIN_MS
+  await store.refresh({ spawn: false })
+  now += 1000
+  await store.refresh({ spawn: false, wake: true })
+  assert.deepEqual(calls.gates, [true, false, false, true, true], 'ほかの端末の取り直しに間引かれない')
   // usage_wake の無い端末は今までどおり起こさない。人の「いま取り直す」は間引きに関わらず起こす
   now += REFRESH_MIN_MS
   await store.refresh({ spawn: false })

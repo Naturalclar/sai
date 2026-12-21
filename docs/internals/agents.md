@@ -222,6 +222,14 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 - 片付けは `POST /api/sessions/<id>/start-draft`（`startDraftAction()`。同一オリジンのみ。`at` が同じときだけ）。
 - 段階 2（`send` の capability がある呼び手が直接始める）は作っていない。`/mcp`（tailnet）には出していない（呼び手のセッションが無いので、置き場を決める行が無い）。
 
+### 同じリポジトリのセッションを閉じる（`sai_archive`。#963）
+
+- ツールは `approve-mcp.ts` の `AGENT_TOOLS` の `sai_archive`（名前は `shared/agentArchive.ts` の `ARCHIVE_TOOL`）→ `POST /api/agent/archive`（`server/reply/archiveRoutes.ts` の `agentArchive()`）。送るのは送り元と `ids`（id か呼び名）だけ。`/mcp`（tailnet）の `sai_archive`（#925。`archive` の capability・id 1 件）とは別の口で、書き方だけ `server/meta/meta.ts` の `archiveWithSnapshot()` を共用する（記録の件数の写しを付けてアーカイブ。消さない。新しい記録が届けば一覧に戻る）。
+- 呼び手は `agentFrom()`（SAI が起こしていま回しているターン）。断るのは `sai_start` と同じ線: 送信を止めたセッション・待ちで起きたターン・別のセッションのメッセージで回っているターン・ループの周。素通しのモードは断らない（ターンを起こさず、戻せるため）。
+- 引数は `archiveIdsOf()`（1〜`ARCHIVE_MAX`＝50 件。超えたら 1 件も閉じない）。宛先は、id がそのまま当たればそれ（送り元と `project` が違えば `other_repo`。呼び名は返さない）、当たらなければ同じ `project` のアーカイブしていないセッションから `resolveTarget()`（`sai_send` と同じ）。送り元の `project` が分からなければ全部断る。
+- 閉じてよいかは `archiveSkipOf()` の 1 つ: 自分自身・別のマシン（`isRemoteHost()`）・リポジトリの PR の解説で使い回しているセッション（`explainSessions.sessionIds()`。#937 の自動アーカイブと同じ）を断り、残りは `sai_sessions` と同じ `agentHoldingsOf()` の答えで、`why` があれば断る（処理中・端末で作業中・待ち・預かり・頼まれ中・裏で動作中・未コミット・PR 前のコミット・PR を確かめられず・状態不明）。`pr`（マージ前の PR があるだけ）は閉じる。`unknown` でも作業ディレクトリが無い（`ENOENT`）ものは閉じる（worktree を消したあと。失うものが無い）。
+- 応答は `{ archived, skipped }`（`skipped` は 1 件ずつ理由つき）。文は `archiveResultText()` が理由ごとにまとめる。`reply.log` には送り元と件数だけ残す。
+
 ## チャットルーム（#951）
 
 外部エージェント（`muse` / `grokbot` / `dots`）と、ルームにだけ入る `duet`（#954）と人が書く共通のルーム。名前は `shared/room.ts` の `RoomAgent`（`ExternalAgent` に `duet` を足したもの。`sai_record`・セッションの一覧・返信の決まりは `ExternalAgent` のまま）で、画面の表示名と頭文字は `web/src/roomLog.ts` の `ROOM_ONLY_LABEL` / `ROOM_ONLY_INITIAL`。決まりは `shared/room.ts`（純粋関数）、置き場は `server/room/room.ts` の `RoomStore`（`room.json`）、画面の口は `server/room/roomRoutes.ts`、MCP のツールは `server/mcp/roomTools.ts`。起こしは `shared/roomWake.ts` の判定と `server/room/roomWake.ts` の `RoomWake`。

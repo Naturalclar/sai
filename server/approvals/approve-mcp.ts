@@ -24,7 +24,8 @@ import { FREE_NOTE, holdingLabel, START_ASK_NOTE } from '../../shared/holding.ts
 import { LOOP_MAX_INTERVAL_S, LOOP_MIN_INTERVAL_S, LOOP_TOOL } from '../../shared/loops.ts'
 import { WAIT_AUTO_WAKE_MS, WAIT_FOR_TOOL, WAIT_MAX_MS, WAIT_MAX_PER_SESSION, waitResultText } from '../../shared/waits.ts'
 import { START_AGENT_LABEL, START_AGENTS, START_TOOL } from '../../shared/startDraft.ts'
-import type { AgentStartResponse, LoopNextResponse, WaitForResponse } from '../../shared/types.ts'
+import { ARCHIVE_MAX, ARCHIVE_TOOL, archiveResultText } from '../../shared/agentArchive.ts'
+import type { AgentArchiveResponse, AgentStartResponse, LoopNextResponse, WaitForResponse } from '../../shared/types.ts'
 import type { AgentSendManyResponse, AgentSendResponse, AgentSessionEntry, AgentSessionsResponse, AgentWaitResponse, ApprovalAnswer, ApprovalRequest } from '../../shared/types.ts'
 
 export const TOOL_NAME = 'approve'
@@ -44,7 +45,7 @@ export const AGENT_TOOLS = [
   {
     name: 'sai_sessions',
     description:
-      `同じリポジトリで並行している別のセッションの一覧。**同じファイルの重なりを見るとき・誰が居るか分からないときに呼ぶ**（sai_send の宛先は呼び名でも書けるので、id を引くためだけには呼ばない）。着手の前と、PR を出す・マージする前に 1 回見る。「同じファイル」は、あなたの worktree と相手の worktree のどちらでも変わっているファイル（CLAUDE.md・README.md・docs/ は数えない）。そこに同じ関数・同じ箇所を変えていそうなファイルがあれば sai_send で 1 回だけ聞く（別の場所に足すだけなら聞かなくてよい）。ほかに id・呼び名・エージェント・ブランチ・処理中か・読み直す量・最後のターンからの時間（処理中・待ちの相手には出ない。「キャッシュ切れの見込み」と付いた相手は、送ると文脈をほぼ全部書き直す）・最後の発言の 1 行が出る（本文は含まない）。**誰が空いているか・誰が何を持っているかを見るときにも使う**: 各行に、空いているか（${FREE_NOTE}）・そのブランチから出ている open な PR と CI（「PR #N（CI 緑 / 赤 / 待ち）」）・ブランチ名や PR の題名・届いている依頼から引けた issue の番号・頼まれてまだ返していない依頼の数（「頼まれ中 N 件」）が、機械で引けたときだけ付く（付いていなければ分からないということで、無いという意味ではない）。人が許していれば、**別のリポジトリのセッション**も「別のリポジトリ（送れる）」として後ろに並ぶ（そちらは呼び名・エージェント・空いているか、だけ。ブランチ・最後の発言・同じファイルは出ない）`,
+      `同じリポジトリで並行している別のセッションの一覧。**同じファイルの重なりを見るとき・誰が居るか分からないときに呼ぶ**（sai_send の宛先は呼び名でも書けるので、id を引くためだけには呼ばない）。着手の前と、PR を出す・マージする前に 1 回見る。「同じファイル」は、あなたの worktree と相手の worktree のどちらでも変わっているファイル（CLAUDE.md・README.md・docs/ は数えない）。そこに同じ関数・同じ箇所を変えていそうなファイルがあれば sai_send で 1 回だけ聞く（別の場所に足すだけなら聞かなくてよい）。ほかに id・呼び名・エージェント・ブランチ・処理中か・読み直す量・最後のターンからの時間（処理中・待ちの相手には出ない。「キャッシュ切れの見込み」と付いた相手は、送ると文脈をほぼ全部書き直す）・最後の発言の 1 行が出る（本文は含まない）。**誰が空いているか・誰が何を持っているかを見るときにも使う**: 各行に、空いているか（${FREE_NOTE}）・そのブランチから出ている open な PR と CI（「PR #N（CI 緑 / 赤 / 待ち）」）・ブランチ名や PR の題名・届いている依頼から引けた issue の番号・頼まれてまだ返していない依頼の数（「頼まれ中 N 件」）が、機械で引けたときだけ付く（付いていなければ分からないということで、無いという意味ではない）。人が許していれば、**別のリポジトリのセッション**も「別のリポジトリ（送れる）」として後ろに並ぶ（そちらは呼び名・エージェント・空いているか、だけ。ブランチ・最後の発言・同じファイルは出ない）。仕分けたあと、要らなくなった同じリポジトリのセッションは ${ARCHIVE_TOOL} で閉じられる`,
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -100,6 +101,15 @@ export const AGENT_TOOLS = [
         text: { type: 'string', description: '新しいセッションへの最初の指示' },
       },
       required: ['name', 'text'],
+    },
+  },
+  {
+    name: ARCHIVE_TOOL,
+    description: `同じリポジトリの、要らなくなったセッションを閉じる（アーカイブする。#963）。**消すのではなく**、一覧から外すだけで、人が画面から戻せる（新しい記録が届いたセッションも一覧に戻る）。**使う場面**: 人に「整理して」「片付けて」と頼まれ、sai_sessions で仕分けたあと（終わった解説・ログイン切れで止まったものなど）。**使わない場面**: 人に頼まれていないとき。ids には id か呼び名を 1〜${ARCHIVE_MAX} 件渡す（超えたら 1 件も閉じない）。**閉じないもの**（理由ごとに返る）: 自分自身・別のリポジトリ・別のマシン・回っているもの（処理中・待ち・端末で作業中・預かりあり・頼まれ中）・コミットしていない変更や PR になっていないコミットがあるもの・PR の状態を確かめられないもの・リポジトリの PR の解説で使い回しているもの。マージ前の PR があるだけなら閉じる（作業は PR に残っている）。閉じなかったものを無理に閉じる引数は無い（要るなら人に頼む）。待ちで起きたターン・別のセッションから受け取ったメッセージで回っているターン・ループの周からは使えない`,
+    inputSchema: {
+      type: 'object',
+      properties: { ids: { type: 'array', maxItems: ARCHIVE_MAX, items: { type: 'string' }, description: '閉じるセッションの id か呼び名（sai_sessions のもの）' } },
+      required: ['ids'],
     },
   },
 ]
@@ -257,6 +267,12 @@ export async function agentTool(
       if (!res.ok) return textResult(`置けませんでした: ${await errorOf(res)}`, true)
       const body = (await res.json()) as AgentStartResponse
       return textResult(`人の画面（要対応）に案を置きました: 新しい worktree「${body.draft.name}」で ${START_AGENT_LABEL[body.draft.agent]} を始める。まだ何も作っていません（人が押したら作って始まります）。人には「要対応の案を押してください」と伝えて、このターンを終えてください`)
+    }
+    if (name === ARCHIVE_TOOL) {
+      // 渡すのは ids だけ（件数と形はサーバが確かめる。ここで切り詰めない）
+      const res = await agentFetch(base, file, '/api/agent/archive', { method: 'POST', body: JSON.stringify({ from, ids: args.ids }) })
+      if (!res.ok) return textResult(`閉じられませんでした（1 件も閉じていません）: ${await errorOf(res)}`, true)
+      return textResult(archiveResultText((await res.json()) as AgentArchiveResponse))
     }
     if (name === LOOP_TOOL) {
       const action = typeof args.action === 'string' ? args.action : ''

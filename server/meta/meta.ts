@@ -2,7 +2,8 @@
 // 形は { "<エンティティID>": { "name": "...", "archived_at": "..." }, ... }。アイコン画像はファイルで別（icons.ts）。(mtime, size) で覚えて変わらなければ再パースしない。
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { isEmptyMeta, normalizeMeta } from '../../shared/meta.ts'
+import { isArchivedAt, isEmptyMeta, normalizeMeta } from '../../shared/meta.ts'
+import { recentDates } from '../rows/aggregate.ts'
 import type { FeedStore } from '../rows/store.ts'
 import type { SessionMeta, SessionSummary } from '../../shared/types.ts'
 
@@ -20,6 +21,23 @@ export async function archiveEvidence(store: FeedStore, shown: SessionSummary[],
   if (!since) return { byId: new Map(), rev: '' }
   const { sessions, rev } = await store.sessionsSince(since)
   return { byId: new Map(sessions.map((session) => [session.id, session])), rev }
+}
+
+/**
+ * 1 つのセッションを、そのときの記録の件数を写しにしてアーカイブする（#925 の `/mcp` の `sai_archive` と、#963 のエージェントの `sai_archive`）。
+ * 写し（`archive_snapshot`）があると、アーカイブした秒と同じ秒に届いた記録でも一覧に戻せる。既にアーカイブ済みで写しもあれば書かない（冪等）。
+ * `target` は `store.sessions(days)` の行（`rows_by_day` が要る）
+ */
+export async function archiveWithSnapshot(store: FeedStore, metaStore: MetaStore, target: SessionSummary, days: number, requestedAt: Date = new Date()): Promise<void> {
+  const id = target.id
+  const snapshot = { since: recentDates(days, requestedAt).at(-1)!, rows_by_day: target.rows_by_day ?? {} }
+  const previous = await metaStore.get(id)
+  const evidence = previous?.archive_snapshot && (await archiveEvidence(store, [target], { [id]: previous }))
+  await metaStore.update(id, (meta) => {
+    const archived = isArchivedAt(meta, (meta.archive_snapshot && evidence?.byId.get(id)) || target)
+    if (archived && meta.archive_snapshot) return meta
+    return { ...meta, archived_at: archived ? meta.archived_at : requestedAt.toISOString(), archive_snapshot: snapshot }
+  })
 }
 
 interface Cached {

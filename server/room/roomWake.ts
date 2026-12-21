@@ -2,15 +2,15 @@
 //
 // **ここが SAI から外へルームの合図を送る場所**。「SAI は外に出さない」の例外で、次で縛る:
 // - URL と鍵が揃ったエージェントだけ送る。環境から組むのは `main.ts` の `roomWakeFromEnv()` だけで、`createApp` の既定は送らない
-// - 送るのは合図（`room.wake`）だけで、投稿の本文もスレッドの題名も載せない
+// - 通常の Webhook は `room.wake`、Gmail 中継は固定の件名・本文。投稿の本文もスレッドの題名も載せない
 // - 送り先は設定した URL だけ。**リダイレクトは追わない**。HTTPS 以外は受けない
 // - URL・鍵・Authorization はログに出さない。送れなくてもルームの投稿は成功のまま
 // - 自分の投稿では起こさない。デバウンスと 1 時間の上限はどの理由でも見る。同じスレッドの 5 分待ちは `mention` だけ（人の投稿はライブの会話なので待たない）
 import { randomUUID } from 'node:crypto'
 import { isRoomUnread, ROOM_AGENTS } from '../../shared/room.ts'
 import type { RoomAgent, RoomMessage, RoomState } from '../../shared/room.ts'
-import { roomWakeAllowed } from '../../shared/roomWake.ts'
-import type { RoomWakePayload, RoomWakeReason } from '../../shared/roomWake.ts'
+import { dotsWakeAllowed, roomWakeAllowed } from '../../shared/roomWake.ts'
+import type { DotsAddressedReason, RoomWakePayload, RoomWakeReason } from '../../shared/roomWake.ts'
 
 export const ROOM_WAKE_DEBOUNCE_MS = 60_000
 export const ROOM_WAKE_COOLDOWN_MS = 5 * 60_000
@@ -20,8 +20,9 @@ export const ROOM_WAKE_TIMEOUT_MS = 15_000
 const DOTS_MAIL = JSON.stringify({ subject: 'SAI room wake', text: 'SAI room wake' })
 const HOUR_MS = 3600_000
 
-export interface RoomWakeTarget {
-  roomAs: RoomAgent
+type WakeRoute = { roomAs: RoomAgent; format?: 'webhook' } | { roomAs: 'dots'; format: 'gmail' }
+
+export type RoomWakeTarget = WakeRoute & {
   url: string
   key: string
 }
@@ -41,14 +42,15 @@ export interface RoomWakeOptions {
   log?: (line: string) => void
 }
 
-interface Pending {
-  dotsBatch?: { ids: Set<string>; current: () => Promise<RoomState> }
+type Pending = {
   thread: string
   cursor: number
-  reason: RoomWakeReason
   last_author: RoomMessage['author']
   at: string
-}
+} & (
+  | { reason: RoomWakeReason; dotsBatch?: undefined }
+  | { reason: DotsAddressedReason; dotsBatch: { ids: Set<string>; current: () => Promise<RoomState> } }
+)
 
 const realClock: RoomWakeClock = {
   now: Date.now,
@@ -70,12 +72,15 @@ export function roomWakeUrl(raw: string): string | null {
   }
 }
 
-function wakeEnvRows(env: NodeJS.ProcessEnv): { roomAs: RoomAgent; url: string | undefined; key: string | undefined }[] {
+function wakeEnvRows(env: NodeJS.ProcessEnv): (WakeRoute & { url: string | undefined; key: string | undefined })[] {
   // 変数名は `docs.test.ts` が拾えるよう、ここに並べて書く
   return [
     { roomAs: 'muse', url: env.SAI_ROOM_WAKE_MUSE_URL, key: env.SAI_ROOM_WAKE_MUSE_KEY },
     { roomAs: 'grokbot', url: env.SAI_ROOM_WAKE_GROKBOT_URL, key: env.SAI_ROOM_WAKE_GROKBOT_KEY },
-    { roomAs: 'dots', url: env.SAI_ROOM_WAKE_DOTS_URL, key: env.SAI_ROOM_WAKE_DOTS_KEY },
+    // 切り替え途中の片方だけの設定でも、別の形式や鍵で送り直さない。
+    env.SAI_ROOM_WAKE_DOTS_GMAIL_URL?.trim() || env.SAI_ROOM_WAKE_DOTS_GMAIL_KEY?.trim()
+      ? { roomAs: 'dots', format: 'gmail', url: env.SAI_ROOM_WAKE_DOTS_GMAIL_URL, key: env.SAI_ROOM_WAKE_DOTS_GMAIL_KEY }
+      : { roomAs: 'dots', url: env.SAI_ROOM_WAKE_DOTS_URL, key: env.SAI_ROOM_WAKE_DOTS_KEY },
     { roomAs: 'duet', url: env.SAI_ROOM_WAKE_DUET_URL, key: env.SAI_ROOM_WAKE_DUET_KEY },
   ]
 }
@@ -93,18 +98,19 @@ export function roomWakeSetupFromEnv(env: NodeJS.ProcessEnv = process.env): { ta
     const urlText = row.url?.trim() ?? ''
     const key = row.key?.trim() ?? ''
     if (!urlText && !key) continue
+    const label = row.format === 'gmail' ? 'dots Gmail' : row.roomAs
     if (!urlText || !key) {
-      notes.push(`ルームの起こし（${row.roomAs}）: URL と鍵の片方だけが設定されているので送りません`)
+      notes.push(`ルームの起こし（${label}）: URL と鍵の片方だけが設定されているので送りません`)
       continue
     }
     const url = roomWakeUrl(urlText)
     if (!url) {
-      notes.push(`ルームの起こし（${row.roomAs}）: 送り先を受けられないので送りません（HTTPS 以外か、使えない形）`)
+      notes.push(`ルームの起こし（${label}）: 送り先を受けられないので送りません（HTTPS 以外か、使えない形）`)
       continue
     }
-    targets.push({ roomAs: row.roomAs, url, key })
+    targets.push({ ...row, url, key })
   }
-  if (targets.length > 0) notes.unshift(`ルームの起こしを有効にしました（${targets.map((t) => t.roomAs).join('、')}）`)
+  if (targets.length > 0) notes.unshift(`ルームの起こしを有効にしました（${targets.map((t) => t.format === 'gmail' ? 'dots Gmail' : t.roomAs).join('、')}）`)
   return { targets, notes }
 }
 
@@ -150,23 +156,20 @@ export class RoomWake {
   note(message: RoomMessage, state: RoomState, current: () => Promise<RoomState> = async () => state): void {
     if (this.stopped) return
     try {
-      for (const roomAs of this.targets.keys()) {
-        const reason = roomWakeAllowed(state, message, roomAs)
-        if (!reason) continue
-        // まとめている間に閉じた・消えた・既読になったものは送信直前に除く。
-        const pending: Pending = {
-          thread: message.thread,
-          cursor: message.seq,
-          reason,
-          last_author: message.author,
-          at: message.at,
-        }
-        if (roomAs === 'dots') {
+      const post = { thread: message.thread, cursor: message.seq, last_author: message.author, at: message.at }
+      for (const { roomAs, format } of this.targets.values()) {
+        if (format === 'gmail') {
+          const reason = dotsWakeAllowed(state, message)
+          if (!reason) continue
+          // 待つ間に閉じた・消えた・既読になったものは送信直前に除く。
           const ids = this.pending.get(roomAs)?.dotsBatch?.ids ?? new Set<string>()
           ids.add(message.id)
-          pending.dotsBatch = { ids, current }
+          this.pending.set(roomAs, { ...post, reason, dotsBatch: { ids, current } })
+        } else {
+          const reason = roomWakeAllowed(state, message, roomAs)
+          if (!reason) continue
+          this.pending.set(roomAs, { ...post, reason })
         }
-        this.pending.set(roomAs, pending)
         this.arm(roomAs)
       }
     } catch {
@@ -215,7 +218,7 @@ export class RoomWake {
     const last = this.lastWake.get(roomAs)
     if (last !== undefined) delay = Math.max(delay, this.debounceMs - (now - last))
     // 人の投稿はライブの会話なので、同じスレッドの 5 分待ちは見ない。mention の連鎖だけ抑える
-    if (roomAs !== 'dots' && pending.reason !== 'human_post') {
+    if (!pending.dotsBatch && pending.reason !== 'human_post') {
       const threadLast = this.lastThread.get(`${roomAs}:${pending.thread}`)
       if (threadLast !== undefined) delay = Math.max(delay, this.cooldownMs - (now - threadLast))
     }
@@ -242,14 +245,14 @@ export class RoomWake {
         const { ids, current } = pending.dotsBatch
         const state = await current()
         if (this.stopped || !state.messages.some((m) =>
-          ids.has(m.id) && isRoomUnread(m, 'dots', state.reads.dots) && roomWakeAllowed(state, m, 'dots'),
+          ids.has(m.id) && isRoomUnread(m, 'dots', state.reads.dots) && dotsWakeAllowed(state, m),
         )) return
       }
       const now = this.clock.now()
       this.lastWake.set(roomAs, now)
-      if (roomAs !== 'dots') this.lastThread.set(`${roomAs}:${pending.thread}`, now)
+      if (!pending.dotsBatch) this.lastThread.set(`${roomAs}:${pending.thread}`, now)
       this.hour.set(roomAs, [...(this.hour.get(roomAs) ?? []).filter((t) => now - t < HOUR_MS), now])
-      const body = roomAs === 'dots' ? DOTS_MAIL : JSON.stringify({
+      const body = pending.dotsBatch ? DOTS_MAIL : JSON.stringify({
         event: 'room.wake',
         v: 1,
         wake_id: randomUUID(),

@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { ROOM_AGENT_STREAK_MAX, emptyRoom } from './room.ts'
 import type { RoomMessage, RoomState, RoomThread } from './room.ts'
-import { roomMentions, roomWakeAllowed, roomWakeReason } from './roomWake.ts'
+import { dotsWakeAllowed, roomMentions, roomWakeAllowed, roomWakeReason } from './roomWake.ts'
 
 const thread = (over: Partial<RoomThread> = {}): RoomThread => ({ id: 't1', title: '題', created_at: '2026-12-20T00:00:00.000Z', created_by: 'human', ...over })
 const msg = (over: Partial<RoomMessage> = {}): RoomMessage => ({ seq: 1, id: 'm1', thread: 't1', author: 'human', via: 'screen', at: '2026-12-20T00:00:00.000Z', text: '見て', ...over })
@@ -38,7 +38,7 @@ test('dots は名指しか同じスレッドの生きた親投稿への直接返
   const parent = msg({ id: 'parent', author: 'dots' })
   const check = (over: Partial<RoomMessage>, history = [parent], threads = [thread()]) => {
     const message = msg(over)
-    return roomWakeAllowed(stateOf([...history, message], threads), message, 'dots')
+    return dotsWakeAllowed(stateOf([...history, message], threads), message)
   }
   for (const text of ['一般の投稿', '@all', '@dots_extra', 'me@dots.example', '@dots2']) assert.equal(check({ text }), null)
   assert.equal(check({ text: '確認を @DOTS。' }), 'mention')

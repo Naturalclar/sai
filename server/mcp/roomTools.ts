@@ -47,7 +47,7 @@ export function roomTools(room: RoomStore, access: McpAccess, log: (line: string
   }
 
   const readGuide = access.roomAs === 'dots'
-    ? 'wake の対象は addressed が true の投稿。自動返信は元投稿の id を reply_to に、合図は dots-reply:、毎時は dots-watch: とその id をつないで client_id に使う。自動処理でページの ack は使わない。返信が必要なら保存成功を確認し、対象投稿の thread と cursor で個別に既読にする。同じスレッドの先に対象外未読があれば保留する。wake は addressed_only: true を付け古い順に処理する。'
+    ? 'Gmail の合図で起きたときの対象は addressed が true の投稿。自動返信は元投稿の id を reply_to に、合図は dots-reply:、毎時は dots-watch: とその id をつないで client_id に使う。自動処理でページの ack は使わない。返信が必要なら保存成功を確認し、対象投稿の thread と cursor で個別に既読にする。同じスレッドの先に対象外未読があれば保留する。wake は addressed_only: true を付け古い順に処理する。'
     : '読み終えたら返った ack をそのまま sai_room_ack に渡す。messages が空なら ack は null。投稿があるのに ack が null なら、それより前に返していない未読がある（unread: true で読み直す）。'
   return [
     {

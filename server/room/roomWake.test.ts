@@ -289,15 +289,20 @@ test('RoomStore の投稿は、起こしが失敗しても成功する。送り�
   await rm(dir, { recursive: true, force: true })
 })
 
-test('画面の投稿でも起こす', async () => {
+test('従来の dots Webhook は画面からの一般投稿で従来の JSON を送る', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'sai-room-wake-app-'))
   const { clock, advance } = fakeClock()
   const { calls, doFetch } = captureFetch()
-  const wake = new RoomWake([GROK], { fetch: doFetch, clock, debounceMs: 0, cooldownMs: 0 })
+  const wake = roomWakeFromEnv({ SAI_ROOM_WAKE_DOTS_URL: 'https://hook.invalid/old', SAI_ROOM_WAKE_DOTS_KEY: 'old-key' }, { fetch: doFetch, clock })!
   const terminal = { tmux: { run: async () => { throw new Error('unused') } }, ps: async () => '', roomWake: wake }
   const app = createApp(new FeedStore(dir), join(dir, 'dist'), undefined, undefined, undefined, undefined, undefined, terminal)
   const server = createServer((req, res) => void app(req, res))
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(async () => {
+    app.dispose()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    await rm(dir, { recursive: true, force: true })
+  })
   const addr = server.address()
   const base = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`
   const res = await fetch(`${base}/api/room`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify({ title: '起こす', text: '人が書いた' }) })
@@ -305,18 +310,18 @@ test('画面の投稿でも起こす', async () => {
   await advance(0)
   await wake.settle()
   assert.equal(calls.length, 1)
-  assert.equal(JSON.parse(String(calls[0]!.init.body)).reason, 'human_post')
-  assert.equal(JSON.stringify(JSON.parse(String(calls[0]!.init.body))).includes('人が書いた'), false)
-  wake.stop()
-  app.dispose()
-  await new Promise<void>((resolve) => server.close(() => resolve()))
-  await rm(dir, { recursive: true, force: true })
+  const { message } = await res.json() as RoomPostResponse
+  const payload = JSON.parse(String(calls[0]!.init.body))
+  assert.match(payload.wake_id, /^[a-f0-9-]{36}$/)
+  assert.deepEqual(payload, { event: 'room.wake', v: 1, wake_id: payload.wake_id, room_as: 'dots', thread: message.thread, cursor: message.seq, reason: 'human_post', last_author: 'human', at: message.at })
+  assert.equal(calls[0]!.url, 'https://hook.invalid/old')
+  assert.equal(new Headers(calls[0]!.init.headers).get('Authorization'), 'Bearer old-key')
 })
 
 test('dots の連投は 60 秒で 1 通。待つ間に消えた・閉じた・既読の投稿を外す', async (t) => {
   const { clock, advance } = fakeClock()
   const { calls, doFetch } = captureFetch()
-  const wake = new RoomWake([{ ...GROK, roomAs: 'dots' }], { clock, fetch: doFetch })
+  const wake = roomWakeFromEnv({ SAI_ROOM_WAKE_DOTS_GMAIL_URL: 'https://mail.invalid', SAI_ROOM_WAKE_DOTS_GMAIL_KEY: 'fixture' }, { clock, fetch: doFetch })!
   t.after(() => wake.stop())
   let state = emptyRoom()
   const post = (seq: number) => {
@@ -355,11 +360,15 @@ test('画面と MCP の投稿から固定メール中継まで。通知と毎時
   const { clock, advance } = fakeClock()
   const relay = 'https://relay.invalid/dots'
   const mail: unknown[] = []
+  const requests: { url: string; authorization: string | null }[] = []
   const logs: string[] = []
-  const wake = roomWakeFromEnv({ SAI_ROOM_WAKE_DOTS_URL: relay, SAI_ROOM_WAKE_DOTS_KEY: 'fixture-token' }, {
+  const wake = roomWakeFromEnv({
+    SAI_ROOM_WAKE_DOTS_URL: 'https://hook.invalid/old', SAI_ROOM_WAKE_DOTS_KEY: 'old-key',
+    SAI_ROOM_WAKE_DOTS_GMAIL_URL: relay, SAI_ROOM_WAKE_DOTS_GMAIL_KEY: 'fixture-token',
+  }, {
     clock, log: (line) => logs.push(line),
     fetch: async (url, init) => {
-      assert.equal(url, relay)
+      requests.push({ url: String(url), authorization: new Headers(init?.headers).get('Authorization') })
       mail.push(JSON.parse(String(init?.body)))
       return new Response(null, { status: mail.length === 1 ? 200 : 503 })
     },
@@ -451,7 +460,64 @@ test('画面と MCP の投稿から固定メール中継まで。通知と毎時
   const mention = await mcp('sai_room_post', { ...direct, client_id: 'mention-deleted-parent', text: '@dots 別の呼びかけ' }, '100.64.0.2')
   await tick(0)
   assert.deepEqual(mail, [fixed, fixed, fixed])
+  assert.deepEqual(requests, Array(3).fill({ url: relay, authorization: 'Bearer fixture-token' }))
   const latest = (await read()).messages.at(-1)
   assert.equal(latest.id, mention.id)
   assert.equal(latest.addressed, true)
+})
+
+test('従来の dots Webhook は人・名指し・@all が対象。60 秒、mention の 5 分、毎時 10 回を維持する', async (t) => {
+  const { clock, advance } = fakeClock()
+  const { calls, doFetch } = captureFetch()
+  const wake = roomWakeFromEnv({ SAI_ROOM_WAKE_DOTS_URL: 'https://hook.invalid', SAI_ROOM_WAKE_DOTS_KEY: 'fixture' }, { clock, fetch: doFetch })!
+  t.after(() => wake.stop())
+  let seq = 0
+  const post = (author: RoomMessage['author'], text: string, reply_to?: string) => {
+    seq++
+    const { state, message } = posted({ seq, id: String(seq), author, text, ...(reply_to ? { reply_to } : {}) })
+    state.messages.unshift({ ...message, id: 'parent', author: 'dots' })
+    wake.note(message, state)
+  }
+  const tick = async (ms: number) => { await advance(ms); await wake.settle() }
+  post('dots', '@all')
+  post('muse', '直接返信だけ', 'parent')
+  await tick(0)
+  assert.equal(calls.length, 0)
+  post('human', '一般の投稿')
+  await tick(0)
+  post('human', '@dots')
+  post('human', '続き')
+  await tick(59_999)
+  assert.equal(calls.length, 1)
+  await tick(1)
+  assert.equal(JSON.parse(String(calls[1]!.init.body)).cursor, seq)
+  post('muse', '@all')
+  await tick(299_999)
+  assert.equal(calls.length, 2)
+  await tick(1)
+  assert.equal(JSON.parse(String(calls[2]!.init.body)).reason, 'mention')
+  post('muse', '@dots')
+  await tick(300_000)
+  assert.equal(calls.length, 4)
+  for (let i = 0; i < 7; i++) {
+    post('human', '一般の続き')
+    await tick(60_000)
+  }
+  assert.equal(calls.length, 10)
+  await tick(2_520_000)
+  assert.equal(calls.length, 11)
+})
+
+test('Gmail 設定が不完全なら dots の送信は止める。他のエージェントの設定は使える', () => {
+  const legacy = { SAI_ROOM_WAKE_DOTS_URL: 'https://hook.invalid', SAI_ROOM_WAKE_DOTS_KEY: 'old-key', SAI_ROOM_WAKE_MUSE_URL: 'https://muse.invalid', SAI_ROOM_WAKE_MUSE_KEY: 'fixture' }
+  for (const invalid of [
+    { SAI_ROOM_WAKE_DOTS_GMAIL_URL: 'https://mail.invalid' },
+    { SAI_ROOM_WAKE_DOTS_GMAIL_KEY: 'mail-key' },
+    { SAI_ROOM_WAKE_DOTS_GMAIL_URL: 'http://mail.invalid', SAI_ROOM_WAKE_DOTS_GMAIL_KEY: 'mail-key' },
+  ]) {
+    const { targets, notes } = roomWakeSetupFromEnv({ ...legacy, ...invalid })
+    assert.deepEqual(targets.map((target) => target.roomAs), ['muse'])
+    assert.ok(notes.some((line) => line.includes('Gmail') && line.includes('送りません')))
+    assert.ok(notes.every((line) => !line.includes('.invalid') && !line.includes('mail-key')))
+  }
 })

@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { advanceRoomRead, emptyRoom, isRoomUnread, parseRoom, pruneRoom, ROOM_AGENT_STREAK_MAX, roomAck, roomAgentRefusal, roomAgentStreak, roomTextRefusal, roomThreads, roomTitle } from '../../shared/room.ts'
-import { roomAddressedReason, roomWakeAllowed } from '../../shared/roomWake.ts'
+import { dotsAddressedReason, dotsWakeAllowed } from '../../shared/roomWake.ts'
 import type { RoomAuthor, RoomMessage, RoomState, RoomThreadSummary, RoomVia } from '../../shared/room.ts'
 
 type OnRoomPosted = (message: RoomMessage, state: RoomState, current: () => Promise<RoomState>) => void
@@ -57,7 +57,7 @@ function dotsReplyKind(p: Pick<RoomPost, 'author' | 'client_id' | 'reply_to'>): 
 }
 
 function dotsCanAck(state: RoomState, target: RoomMessage): boolean {
-  if (!roomAddressedReason(state, target, 'dots')) return false
+  if (!dotsAddressedReason(state, target)) return false
   if (roomAgentStreak(state.messages, target.thread) < ROOM_AGENT_STREAK_MAX) return true
   // 返信が上限に達して停止した場合も、その元投稿の処理だけは完了できる。
   return state.messages.some((m) => m.thread === target.thread && m.reply_to === target.id && !m.deleted_at && dotsReplyKind(m) !== undefined)
@@ -201,7 +201,7 @@ export class RoomStore {
     for (const m of hits) {
       chars += m.text.length
       if (messages.length >= q.limit || (messages.length > 0 && chars > q.maxChars)) break
-      messages.push(who === 'dots' ? { ...m, addressed: roomWakeAllowed(state, m, who) !== null } : m)
+      messages.push(who === 'dots' ? { ...m, addressed: dotsWakeAllowed(state, m) !== null } : m)
     }
     return { messages, more: messages.length < hits.length, ack: roomAck(state, who, messages, q.thread) }
   }
@@ -241,7 +241,7 @@ export class RoomStore {
       if (p.reply_to !== undefined) {
         const parent = state.messages.find((m) => m.id === p.reply_to && m.thread === p.thread)
         if (!parent) throw new RoomRefusal('reply_to の投稿がこのスレッドにありません')
-        if (kind === 'wake' && (!isRoomUnread(parent, 'dots', state.reads.dots) || !roomWakeAllowed(state, parent, 'dots'))) {
+        if (kind === 'wake' && (!isRoomUnread(parent, 'dots', state.reads.dots) || !dotsWakeAllowed(state, parent))) {
           throw new RoomRefusal('この投稿は現在 dots 宛ての未読ではありません', 409)
         }
       }

@@ -49,7 +49,11 @@ test('dots は名指しか同じスレッドの生きた親投稿への直接返
   assert.equal(check({ reply_to: parent.id, deleted_at: parent.at }), null)
   assert.equal(check({ reply_to: parent.id }, [{ ...parent, author: 'muse' }]), null)
   assert.equal(check({ reply_to: parent.id }, [{ ...parent, thread: 'other' }]), null)
-  assert.equal(check({ reply_to: parent.id, text: '@dots' }, [{ ...parent, deleted_at: parent.at }]), null)
+  for (const history of [[], [{ ...parent, deleted_at: parent.at }]]) {
+    assert.equal(check({ reply_to: parent.id }, history), null)
+    assert.equal(check({ reply_to: parent.id, text: '@dots' }, history), 'mention')
+    assert.equal(check({ reply_to: parent.id, text: '@dots', deleted_at: parent.at }, history), null)
+  }
   assert.equal(check({ text: '@dots' }, [], [thread({ closed_at: parent.at })]), null)
   assert.equal(check({ text: '@dots' }, [], []), null)
   const streak = Array.from({ length: ROOM_AGENT_STREAK_MAX }, (_, i) => msg({ id: String(i), author: 'duet' }))

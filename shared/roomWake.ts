@@ -34,8 +34,7 @@ export function roomWakeReason(message: RoomMessage, roomAs: RoomAgent, messages
   if (roomAs === 'dots') {
     if (message.reply_to) {
       const parent = messages.find((m) => m.id === message.reply_to && m.thread === message.thread)
-      if (!parent || parent.deleted_at) return null
-      if (parent.author === 'dots') return 'direct_reply'
+      if (parent?.author === 'dots' && !parent.deleted_at) return 'direct_reply'
     }
     return roomMentions(message.text, roomAs) ? 'mention' : null
   }

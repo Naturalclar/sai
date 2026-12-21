@@ -48,6 +48,14 @@ export interface RoomPost {
   client_id?: string | undefined
 }
 
+/** 毎時と wake の自動返信だけを識別する。任意の鍵や元投稿と一致しない鍵は通常の投稿として扱う。 */
+function dotsReplyKind(p: Pick<RoomPost, 'author' | 'client_id' | 'reply_to'>): 'watch' | 'wake' | undefined {
+  if (p.author !== 'dots' || !p.reply_to) return undefined
+  if (p.client_id === `dots-watch:${p.reply_to}`) return 'watch'
+  if (p.client_id === `dots-reply:${p.reply_to}`) return 'wake'
+  return undefined
+}
+
 export interface RoomQuery {
   thread?: string | undefined
   /** この番号より後 */
@@ -203,11 +211,14 @@ export class RoomStore {
       const title = p.title === undefined ? undefined : roomTitle(p.title)
       if (p.client_id !== undefined && !CLIENT_ID.test(p.client_id)) throw new RoomRefusal('client_id は 128 字までの英数字と . _ : - にしてください')
       // 送り直しは、上限や閉じたスレッドの検査より先に見る（書けていたものを「断った」と返さない）
-      const dotsAutoReply = p.author === 'dots' && p.reply_to !== undefined && p.client_id === `dots-reply:${p.reply_to}`
-      const before = p.client_id === undefined ? undefined : state.messages.find((m) => m.author === p.author && m.client_id === p.client_id)
+      const kind = dotsReplyKind(p)
+      const exact = p.client_id === undefined ? undefined : state.messages.find((m) => m.author === p.author && m.client_id === p.client_id)
+      const before = exact ?? (kind && state.messages.find((m) =>
+        m.thread === p.thread && m.reply_to === p.reply_to && dotsReplyKind(m) !== undefined,
+      ))
       if (before) {
         // 毎時と合図が同時に異なる文面を作っても、同じ投稿への自動返信は先に書けたものを返す。
-        const same = dotsAutoReply
+        const same = kind
           ? before.reply_to === p.reply_to && before.thread === p.thread
           : (before.deleted_at !== undefined || before.text === text) && (p.thread === undefined || before.thread === p.thread)
         if (!same) throw new RoomRefusal('その client_id は別の投稿で使っています', 409)
@@ -223,7 +234,7 @@ export class RoomStore {
       if (p.reply_to !== undefined) {
         const parent = state.messages.find((m) => m.id === p.reply_to && m.thread === p.thread)
         if (!parent) throw new RoomRefusal('reply_to の投稿がこのスレッドにありません')
-        if (dotsAutoReply && (!isRoomUnread(parent, 'dots', state.reads.dots) || !roomWakeAllowed(state, parent, 'dots'))) {
+        if (kind === 'wake' && (!isRoomUnread(parent, 'dots', state.reads.dots) || !roomWakeAllowed(state, parent, 'dots'))) {
           throw new RoomRefusal('この投稿は現在 dots 宛ての未読ではありません', 409)
         }
       }
@@ -259,12 +270,21 @@ export class RoomStore {
   }
 
   /** 既読を `cursor` まで進める。`thread` があればそのスレッドだけ */
-  ack(who: RoomAuthor, cursor: number, thread?: string): Promise<void> {
+  ack(who: RoomAuthor, cursor: number, thread?: string, addressedOnly = false): Promise<void> {
     return this.mutate((state) => {
       // まだ無い番号まで読んだことにすると、これから来る投稿が未読に出ない
       if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor >= state.next_seq) throw new RoomRefusal('cursor は sai_room_read が返した番号にしてください')
       if (thread !== undefined && !state.threads.some((t) => t.id === thread)) throw new RoomRefusal('そのスレッドが見つかりません', 404)
       const was = state.reads[who]
+      if (addressedOnly) {
+        if (who !== 'dots' || !thread) throw new RoomRefusal('自動処理の既読には dots と対象の thread が必要です')
+        const target = state.messages.find((m) => m.thread === thread && m.seq === cursor)
+        if (!target) throw new RoomRefusal('対象の cursor はこのスレッドの投稿を指定してください')
+        if (cursor <= Math.max(was?.all ?? 0, was?.threads[thread] ?? 0)) return { state, result: undefined }
+        // since / after / limit で見えなかった未読も含めて、書き込みと同じ列で再確認する。
+        const first = state.messages.find((m) => m.thread === thread && isRoomUnread(m, who, was))
+        if (first !== target || !roomWakeAllowed(state, target, who)) throw new RoomRefusal('先に未読があるか、現在 dots 宛ての投稿ではないため既読を保留します', 409)
+      }
       const mark = advanceRoomRead(was, cursor, thread)
       if (was && (thread === undefined ? was.all === mark.all : was.threads[thread] === mark.threads[thread])) return { state, result: undefined }
       return { state: { ...state, reads: { ...state.reads, [who]: mark } }, result: undefined }

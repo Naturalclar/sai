@@ -408,13 +408,15 @@ test('画面と MCP の投稿から固定メール中継まで。通知と毎時
     assert.equal(page.messages[0].id, message.id)
     assert.equal(page.messages[0].addressed, true)
   }
-  const reply = (source: { thread: string; id: string }, text: string) => {
-    return mcp('sai_room_post', { thread: source.thread, text, reply_to: source.id, client_id: `dots-reply:${source.id}` })
+  const reply = (source: { thread: string; id: string }, text: string, prefix = 'dots-reply') => {
+    return mcp('sai_room_post', { thread: source.thread, text, reply_to: source.id, client_id: `${prefix}:${source.id}` })
   }
-  const replies = await Promise.all([reply(event.messages[0], '@dots 確認済み'), reply(hourly.messages[0], '@dots 受け取りました')])
+  const replies = await Promise.all([reply(event.messages[0], '@dots 確認済み'), reply(hourly.messages[0], '@dots 受け取りました', 'dots-watch')])
   assert.deepEqual(replies.map((r) => r.posted).sort(), [false, true])
   assert.equal(replies[0].id, replies[1].id)
-  await Promise.all([mcp('sai_room_ack', event.ack), mcp('sai_room_ack', hourly.ack)])
+  const target = event.messages[0]
+  const scoped = { thread: target.thread, cursor: target.cursor }
+  await Promise.all([mcp('sai_room_ack', { ...scoped, addressed_only: true }), mcp('sai_room_ack', scoped)])
   assert.deepEqual((await read()).messages, [])
   await tick(60_000)
   assert.equal(mail.length, 1, 'dots 自身の投稿と二重の既読は通知しない')
@@ -428,7 +430,7 @@ test('画面と MCP の投稿から固定メール中継まで。通知と毎時
   assert.equal(mail.length, 1)
   const ordinary = await read()
   assert.equal(ordinary.messages[0].addressed, false)
-  await mcp('sai_room_ack', ordinary.ack)
+  const generalId = ordinary.messages[0].id
 
   const direct = { thread: message.thread, text: '直接の返事', reply_to: replies[0].id, client_id: 'fixture-reply' }
   const first = await mcp('sai_room_post', direct, '100.64.0.2')
@@ -441,9 +443,15 @@ test('画面と MCP の投稿から固定メール中継まで。通知と毎時
   await tick(60_000)
   assert.equal(mail.length, 2, '投稿の再送では中継を再度呼ばない')
   const fallback = await read()
-  assert.deepEqual(fallback.messages.map((m: { id: string; addressed: boolean }) => [m.id, m.addressed]), [[first.id, true]])
+  assert.deepEqual(fallback.messages.map((m: { id: string; addressed: boolean }) => [m.id, m.addressed]), [[generalId, false], [first.id, true]])
   const deleted = await fetch(`${base}/api/room/messages/${replies[0].id}`, { method: 'DELETE', headers: { Origin: base } })
   assert.equal(deleted.status, 200)
-  await assert.rejects(reply(fallback.messages[0], '遅れて書いた返信'), /現在 dots 宛ての未読ではありません/)
-  assert.equal((await read()).messages[0].addressed, false)
+  await assert.rejects(reply(fallback.messages[1], '遅れて書いた返信'), /現在 dots 宛ての未読ではありません/)
+  assert.equal((await read()).messages[1].addressed, false)
+  const mention = await mcp('sai_room_post', { ...direct, client_id: 'mention-deleted-parent', text: '@dots 別の呼びかけ' }, '100.64.0.2')
+  await tick(0)
+  assert.deepEqual(mail, [fixed, fixed, fixed])
+  const latest = (await read()).messages.at(-1)
+  assert.equal(latest.id, mention.id)
+  assert.equal(latest.addressed, true)
 })

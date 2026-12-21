@@ -30,6 +30,7 @@ const whois: Record<string, WhoisInfo> = {
   '100.64.0.4': device('both', { tools: ['room'], room_as: 'muse' }, { room_as: 'dots' }),
   '100.64.0.5': device('typo', { tools: ['room'], room_as: 'human' }),
   // タグ付きの端末（ユーザーがいない）。ルームにだけ入る名前（#954）
+  '100.64.0.7': device('agent-d', { tools: ['room'], room_as: 'dots' }),
   '100.64.0.6': { login: '', tagged: true, node: 'agent-c', caps: { [MCP_CAP]: [{ tools: ['room'], room_as: 'duet' }] } },
 }
 const via = (n: number) => ({ 'Tailscale-User-Login': LOGIN, 'X-Forwarded-For': `100.64.0.${n}` })
@@ -322,4 +323,50 @@ test('同時に書いても、1 時間の上限を超えず、番号が重なら
   const seqs = all.flatMap((r) => (r.status === 'fulfilled' ? [r.value.message.seq] : []))
   assert.equal(seqs.length, 30)
   assert.equal(new Set(seqs).size, 30)
+})
+
+test('dots の毎時と wake は到着順や再送文にかかわらず、同じ元投稿に保存済みの一件を返す', async () => {
+  const dots = via(7)
+  for (const [first, second] of [['dots-watch', 'dots-reply'], ['dots-reply', 'dots-watch']]) {
+    const source = await ok('sai_room_post', { title: '名指し', text: '@dots 相談' }, MUSE)
+    const reply = { thread: source.thread, reply_to: source.id, text: '最初の返事', client_id: `${first}:${source.id}` }
+    const saved = await ok('sai_room_post', reply, dots)
+    await ok('sai_room_ack', { thread: source.thread, cursor: source.cursor }, dots)
+    for (const prefix of [second, first]) {
+      const retry = await ok('sai_room_post', { ...reply, text: '別の返事', client_id: `${prefix}:${source.id}` }, dots)
+      assert.deepEqual([retry.posted, retry.id], [false, saved.id])
+    }
+    assert.deepEqual((await screen(source.thread)).messages.map((m) => m.id), [source.id, saved.id])
+  }
+
+  // 毎時の対象判定は呼び出し元が持つ。移行前の鍵による初回投稿と任意の鍵の衝突を従来どおり扱う。
+  const source = await ok('sai_room_post', { title: '続き', text: '補足の連絡' }, MUSE)
+  const reply = { thread: source.thread, reply_to: source.id, text: '返事' }
+  assert.equal((await ok('sai_room_post', { ...reply, client_id: `dots-watch:${source.id}` }, dots)).posted, true)
+  assert.equal((await ok('sai_room_post', { ...reply, client_id: 'ordinary' }, dots)).posted, true)
+  assert.match((await call('sai_room_post', { ...reply, text: '別文', client_id: 'ordinary' }, dots)).text, /client_id/)
+})
+
+test('dots 自動処理の既読は処理済みの一件だけ。絞り込みで隠れた未読と別スレッドを守る', async () => {
+  const dots = via(7)
+  const other = await ok('sai_room_post', { title: '別の話題', text: '別の未読' }, MUSE)
+  const first = await ok('sai_room_post', { title: '混在', text: '@dots 最初' }, MUSE)
+  const general = await ok('sai_room_post', { thread: first.thread, text: '一般の投稿' }, MUSE)
+  const last = await ok('sai_room_post', { thread: first.thread, text: '@dots 続き' }, MUSE)
+  const read = (thread: string) => ok('sai_room_read', { thread, unread: true }, dots)
+  const ack = (source: Got) => ({ thread: source.thread, cursor: source.cursor, addressed_only: true })
+  assert.deepEqual((await read(first.thread)).messages.map((m) => m.id), [first.id, general.id, last.id])
+  assert.equal((await call('sai_room_ack', { cursor: first.cursor, addressed_only: true }, dots)).failed, true)
+  assert.equal((await call('sai_room_ack', { ...ack(first), thread: other.thread }, dots)).failed, true)
+  const reply = await ok('sai_room_post', { thread: first.thread, reply_to: first.id, text: '確認済み', client_id: `dots-reply:${first.id}` }, dots)
+  assert.equal(reply.posted, true)
+  await ok('sai_room_ack', ack(first), dots)
+  await ok('sai_room_ack', ack(first), dots)
+  assert.deepEqual((await read(first.thread)).messages.map((m) => m.id), [general.id, last.id])
+  const page = await ok('sai_room_read', { thread: first.thread, unread: true, after: general.cursor }, dots)
+  assert.deepEqual(page.messages.map((m) => m.id), [last.id])
+  assert.equal((await call('sai_room_ack', ack(last), dots)).failed, true)
+  assert.equal((await call('sai_room_ack', ack(general), dots)).failed, true)
+  assert.deepEqual((await read(first.thread)).messages.map((m) => m.id), [general.id, last.id])
+  assert.deepEqual((await read(other.thread)).messages.map((m) => m.id), [other.id])
 })

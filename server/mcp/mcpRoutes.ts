@@ -254,13 +254,13 @@ export function createMcpRoutes(ctx: AppContext & { mcpLimiter: McpSendLimiter; 
         properties: {
           refresh: {
             type: 'boolean',
-            description: 'true なら、SAI の Codex の app-server が繋がっているときだけ使用率をいま聞き直す（繋がっていなければ起こさない。10 秒に 1 回まで）。省略時 false（覚えている値とファイルだけ）',
+            description: 'true なら、SAI の Codex の app-server に使用率をいま聞き直す（10 秒に 1 回まで）。繋がっていなければ、capability に usage_wake がある端末だけ 30 分に 1 回まで起こし、それ以外は起こさずに覚えている値を返す。省略時 false（覚えている値とファイルだけ）',
           },
         },
       },
       run: async (args) => {
-        // 人が押す口ではないので app-server は起こさない（#832 の線。#927）
-        const usage = args.refresh === true ? await usageStore.refresh({ spawn: false }) : await usageStore.get()
+        // 人が押す口ではないので app-server は起こさない（#832 の線。#927）。例外は usage_wake の端末の、30 分に 1 回まで
+        const usage = args.refresh === true ? await usageStore.refresh({ spawn: false, wake: access.scopes.has('usage_wake') }) : await usageStore.get()
         const now = Date.now()
         const counts = await readSessionCounts({ claude: usageStore.claudeDir, codex: usageStore.codexDir, grok: usageStore.grokDir }, now)
         return textResult(JSON.stringify(usageSnapshot(usage, counts, now, selfHost())))

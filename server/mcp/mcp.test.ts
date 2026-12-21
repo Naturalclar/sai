@@ -68,6 +68,7 @@ const whois: Record<string, WhoisInfo> = {
   '100.64.0.7': { login: 'inbox@example.com', tagged: false, node: 'inbox', caps: { [MCP_CAP]: [{ tools: ['send'] }] } },
   '100.64.0.8': { login: 'other@example.com', tagged: false, node: 'other', caps: { [MCP_CAP]: [{ tools: ['send'] }] } },
   '100.64.0.9': { login: 'tagged-devices', tagged: true, node: '', caps: { [MCP_CAP]: [{ tools: ['send'] }] } },
+  '100.64.0.10': { login: 'tagged-devices', tagged: true, node: 'collector', caps: { [MCP_CAP]: [{ tools: ['read', 'usage_wake'] }] } },
   '100.64.0.5': { login: 'orch@example.com', tagged: false, node: 'orch', caps: { [MCP_CAP]: [{ tools: ['send'], unattended_projects: ['O/R'] }] } },
 }
 /** capability の無いユーザーの端末 */
@@ -234,11 +235,11 @@ const usage = {
   claudeDir: '',
   codexDir: '',
   grokDir: '',
-  refreshed: [] as { spawn?: boolean }[],
+  refreshed: [] as { spawn?: boolean; wake?: boolean }[],
   async get() {
     return this.value
   },
-  async refresh(opts: { spawn?: boolean } = {}) {
+  async refresh(opts: { spawn?: boolean; wake?: boolean } = {}) {
     this.refreshed.push(opts)
     return this.value
   },
@@ -355,7 +356,14 @@ test('/mcp: sai_usage は使用率とセッションの数を JSON で返す。r
     assert.equal(usage.refreshed.length, 0, 'refresh を付けなければ取り直さない')
 
     await call('sai_usage', { refresh: true })
-    assert.deepEqual(usage.refreshed, [{ spawn: false }], '人が押す口ではないので app-server は起こさない（#832）')
+    assert.deepEqual(usage.refreshed, [{ spawn: false, wake: false }], '人が押す口ではないので app-server は起こさない（#832）')
+    // usage_wake を与えた端末だけ、間引いて起こしてよい（#832 の例外）。ほかの capability では起こさない
+    const COLLECTOR = { 'X-Forwarded-For': '100.64.0.10' }
+    await call('sai_usage', { refresh: true }, COLLECTOR)
+    await call('sai_usage', { refresh: true }, SENDER)
+    await call('sai_usage', { refresh: true }, CI_READ)
+    assert.deepEqual(usage.refreshed.slice(1), [{ spawn: false, wake: true }, { spawn: false, wake: false }, { spawn: false, wake: false }])
+    assert.deepEqual(await toolNames(COLLECTOR), READ_TOOLS, 'usage_wake はツールを増やさない')
   } finally {
     usage.value = {}
     usage.refreshed = []

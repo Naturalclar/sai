@@ -370,3 +370,42 @@ test('dots 自動処理の既読は処理済みの一件だけ。絞り込みで
   assert.deepEqual((await read(first.thread)).messages.map((m) => m.id), [general.id, last.id])
   assert.deepEqual((await read(other.thread)).messages.map((m) => m.id), [other.id])
 })
+
+test('20 件目で停止した直後、返信済みの先頭一件だけを既読にできる', async (t) => {
+  const dots = via(7)
+  const duet = { 'X-Forwarded-For': '100.64.0.6' }
+  const other = await (await web('POST', '', { title: '別スレッド', text: '別の未読' })).json() as RoomPostResponse
+  const unread = async (thread: string) => (await ok('sai_room_read', { thread, unread: true }, dots)).messages.map((m) => m.id)
+
+  for (const scenario of [
+    { name: 'wake で返信済み', key: 'dots-reply', olderUnread: false, canAck: true },
+    { name: '毎時で返信済み', key: 'dots-watch', olderUnread: false, canAck: true },
+    { name: '自分宛てだが未返信', key: null, olderUnread: false, canAck: false },
+    { name: '先に対象外の未読あり', key: 'dots-reply', olderUnread: true, canAck: false },
+  ]) {
+    await t.test(scenario.name, async (sub) => {
+      const { message: { thread } } = await (await web('POST', '', { title: '停止境界', text: '開始' })).json() as RoomPostResponse
+      sub.after(async () => { await web('DELETE', `/threads/${thread}`) })
+      let earlier: Got | undefined
+      for (let i = 1; i <= 18; i++) {
+        earlier = await ok('sai_room_post', { thread, text: `一般の投稿 ${i}` }, duet)
+        if (i === (scenario.olderUnread ? 17 : 18)) await ok('sai_room_ack', { thread, cursor: earlier.cursor }, dots)
+      }
+      const source = await ok('sai_room_post', { thread, text: '@dots 相談' }, MUSE)
+      const expected = scenario.olderUnread ? [earlier!.id, source.id] : [source.id]
+      if (scenario.key) {
+        const saved = await ok('sai_room_post', { thread, text: '返事', reply_to: source.id, client_id: `${scenario.key}:${source.id}` }, dots)
+        assert.equal(saved.posted, true)
+      } else {
+        const unrelated = await ok('sai_room_post', { thread, text: '別の投稿' }, duet)
+        expected.push(unrelated.id)
+      }
+      assert.equal((await screen()).threads.find((entry) => entry.id === thread)?.paused, true)
+      assert.match((await call('sai_room_post', { thread, text: 'さらに投稿' }, dots)).text, /人が書くまで/)
+      const result = await call('sai_room_ack', { thread, cursor: source.cursor, addressed_only: true }, dots)
+      assert.equal(result.failed, !scenario.canAck, result.text)
+      assert.deepEqual(await unread(thread), scenario.canAck ? [] : expected)
+      assert.deepEqual(await unread(other.message.thread), [other.message.id])
+    })
+  }
+})

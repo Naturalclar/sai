@@ -8,8 +8,8 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { advanceRoomRead, emptyRoom, isRoomUnread, parseRoom, pruneRoom, roomAck, roomAgentRefusal, roomTextRefusal, roomThreads, roomTitle } from '../../shared/room.ts'
-import { roomWakeAllowed } from '../../shared/roomWake.ts'
+import { advanceRoomRead, emptyRoom, isRoomUnread, parseRoom, pruneRoom, ROOM_AGENT_STREAK_MAX, roomAck, roomAgentRefusal, roomAgentStreak, roomTextRefusal, roomThreads, roomTitle } from '../../shared/room.ts'
+import { roomAddressedReason, roomWakeAllowed } from '../../shared/roomWake.ts'
 import type { RoomAuthor, RoomMessage, RoomState, RoomThreadSummary, RoomVia } from '../../shared/room.ts'
 
 type OnRoomPosted = (message: RoomMessage, state: RoomState, current: () => Promise<RoomState>) => void
@@ -54,6 +54,13 @@ function dotsReplyKind(p: Pick<RoomPost, 'author' | 'client_id' | 'reply_to'>): 
   if (p.client_id === `dots-watch:${p.reply_to}`) return 'watch'
   if (p.client_id === `dots-reply:${p.reply_to}`) return 'wake'
   return undefined
+}
+
+function dotsCanAck(state: RoomState, target: RoomMessage): boolean {
+  if (!roomAddressedReason(state, target, 'dots')) return false
+  if (roomAgentStreak(state.messages, target.thread) < ROOM_AGENT_STREAK_MAX) return true
+  // 返信が上限に達して停止した場合も、その元投稿の処理だけは完了できる。
+  return state.messages.some((m) => m.thread === target.thread && m.reply_to === target.id && !m.deleted_at && dotsReplyKind(m) !== undefined)
 }
 
 export interface RoomQuery {
@@ -283,7 +290,7 @@ export class RoomStore {
         if (cursor <= Math.max(was?.all ?? 0, was?.threads[thread] ?? 0)) return { state, result: undefined }
         // since / after / limit で見えなかった未読も含めて、書き込みと同じ列で再確認する。
         const first = state.messages.find((m) => m.thread === thread && isRoomUnread(m, who, was))
-        if (first !== target || !roomWakeAllowed(state, target, who)) throw new RoomRefusal('先に未読があるか、現在 dots 宛ての投稿ではないため既読を保留します', 409)
+        if (first !== target || !dotsCanAck(state, target)) throw new RoomRefusal('先に未読があるか、現在 dots 宛ての投稿ではないため既読を保留します', 409)
       }
       const mark = advanceRoomRead(was, cursor, thread)
       if (was && (thread === undefined ? was.all === mark.all : was.threads[thread] === mark.threads[thread])) return { state, result: undefined }

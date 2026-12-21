@@ -42,15 +42,18 @@ export function roomWakeReason(message: RoomMessage, roomAs: RoomAgent, messages
   return roomMentions(message.text, roomAs) ? 'mention' : null
 }
 
-/**
- * いまのルームの状態で、その投稿がエージェントを起こしてよいか。
- * 閉じたスレッドと、人以外の投稿で止まっているスレッドは起こさない
- */
-export function roomWakeAllowed(state: RoomState, message: RoomMessage, roomAs: RoomAgent): RoomWakeReason | null {
+/** 開いているスレッドでの宛先判定。連投による一時停止は宛先を変えない。 */
+export function roomAddressedReason(state: RoomState, message: RoomMessage, roomAs: RoomAgent): RoomWakeReason | null {
   const reason = roomWakeReason(message, roomAs, state.messages)
   if (!reason) return null
   const thread = state.threads.find((t) => t.id === message.thread)
-  if (!thread || thread.closed_at) return null
+  return thread && !thread.closed_at ? reason : null
+}
+
+/** 次の起動を許せるか。連投停止中のエージェントを起こさない。 */
+export function roomWakeAllowed(state: RoomState, message: RoomMessage, roomAs: RoomAgent): RoomWakeReason | null {
+  const reason = roomAddressedReason(state, message, roomAs)
+  if (!reason) return null
   const paused = roomAgentStreak(state.messages, message.thread) >= ROOM_AGENT_STREAK_MAX
   if (paused && (roomAs === 'dots' || message.author !== 'human')) return null
   return reason

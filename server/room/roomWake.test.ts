@@ -5,9 +5,11 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { emptyRoom } from '../../shared/room.ts'
-import type { RoomMessage, RoomState } from '../../shared/room.ts'
+import type { RoomMessage, RoomPostResponse, RoomState } from '../../shared/room.ts'
 import { createServer } from 'node:http'
 import { createApp } from '../app.ts'
+import { Authenticator } from '../auth.ts'
+import { MCP_CAP } from '../mcp/access.ts'
 import { FeedStore } from '../rows/store.ts'
 import { RoomStore } from './room.ts'
 import { ROOM_WAKE_TIMEOUT_MS, RoomWake, roomWakeFromEnv, roomWakeSetupFromEnv, roomWakeTargetsFromEnv, roomWakeUrl } from './roomWake.ts'
@@ -287,15 +289,20 @@ test('RoomStore の投稿は、起こしが失敗しても成功する。送り�
   await rm(dir, { recursive: true, force: true })
 })
 
-test('画面の投稿でも起こす', async () => {
+test('従来の dots Webhook は画面からの一般投稿で従来の JSON を送る', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'sai-room-wake-app-'))
   const { clock, advance } = fakeClock()
   const { calls, doFetch } = captureFetch()
-  const wake = new RoomWake([GROK], { fetch: doFetch, clock, debounceMs: 0, cooldownMs: 0 })
+  const wake = roomWakeFromEnv({ SAI_ROOM_WAKE_DOTS_URL: 'https://hook.invalid/old', SAI_ROOM_WAKE_DOTS_KEY: 'old-key' }, { fetch: doFetch, clock })!
   const terminal = { tmux: { run: async () => { throw new Error('unused') } }, ps: async () => '', roomWake: wake }
   const app = createApp(new FeedStore(dir), join(dir, 'dist'), undefined, undefined, undefined, undefined, undefined, terminal)
   const server = createServer((req, res) => void app(req, res))
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(async () => {
+    app.dispose()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    await rm(dir, { recursive: true, force: true })
+  })
   const addr = server.address()
   const base = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`
   const res = await fetch(`${base}/api/room`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify({ title: '起こす', text: '人が書いた' }) })
@@ -303,10 +310,214 @@ test('画面の投稿でも起こす', async () => {
   await advance(0)
   await wake.settle()
   assert.equal(calls.length, 1)
-  assert.equal(JSON.parse(String(calls[0]!.init.body)).reason, 'human_post')
-  assert.equal(JSON.stringify(JSON.parse(String(calls[0]!.init.body))).includes('人が書いた'), false)
-  wake.stop()
-  app.dispose()
-  await new Promise<void>((resolve) => server.close(() => resolve()))
-  await rm(dir, { recursive: true, force: true })
+  const { message } = await res.json() as RoomPostResponse
+  const payload = JSON.parse(String(calls[0]!.init.body))
+  assert.match(payload.wake_id, /^[a-f0-9-]{36}$/)
+  assert.deepEqual(payload, { event: 'room.wake', v: 1, wake_id: payload.wake_id, room_as: 'dots', thread: message.thread, cursor: message.seq, reason: 'human_post', last_author: 'human', at: message.at })
+  assert.equal(calls[0]!.url, 'https://hook.invalid/old')
+  assert.equal(new Headers(calls[0]!.init.headers).get('Authorization'), 'Bearer old-key')
+})
+
+test('dots の連投は 60 秒で 1 通。待つ間に消えた・閉じた・既読の投稿を外す', async (t) => {
+  const { clock, advance } = fakeClock()
+  const { calls, doFetch } = captureFetch()
+  const wake = roomWakeFromEnv({ SAI_ROOM_WAKE_DOTS_GMAIL_URL: 'https://mail.invalid', SAI_ROOM_WAKE_DOTS_GMAIL_KEY: 'fixture' }, { clock, fetch: doFetch })!
+  t.after(() => wake.stop())
+  let state = emptyRoom()
+  const post = (seq: number) => {
+    const { message, state: next } = posted({ id: String(seq), seq, author: 'muse', text: '@dots 合成データ' })
+    state = { ...next, messages: [...state.messages, message] }
+    wake.note(message, state, async () => state)
+  }
+  const tick = async (ms: number) => { await advance(ms); await wake.settle() }
+  post(1)
+  await tick(0)
+  assert.equal(calls.length, 1)
+  post(2)
+  post(3)
+  state.messages = state.messages.filter((m) => m.id !== '3')
+  await tick(59_999)
+  assert.equal(calls.length, 1)
+  await tick(1)
+  assert.equal(calls.length, 2, '最後の候補が消えても、その前の未読で起こす')
+  post(4)
+  state.threads[0]!.closed_at = state.messages[0]!.at
+  await tick(60_000)
+  assert.equal(calls.length, 2)
+  post(5)
+  state.reads.dots = { all: 5, threads: {} }
+  await tick(60_000)
+  assert.equal(calls.length, 2)
+  post(6)
+  state.messages = state.messages.filter((m) => m.id !== '6')
+  await tick(60_000)
+  assert.equal(calls.length, 2)
+  assert.deepEqual(calls.map((c) => JSON.parse(String(c.init.body))), Array(2).fill({ subject: 'SAI room wake', text: 'SAI room wake' }))
+})
+
+test('画面と MCP の投稿から固定メール中継まで。通知と毎時の読みが重なっても返信と既読は一度分', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'sai-dots-mail-'))
+  const { clock, advance } = fakeClock()
+  const relay = 'https://relay.invalid/dots'
+  const mail: unknown[] = []
+  const requests: { url: string; authorization: string | null }[] = []
+  const logs: string[] = []
+  const wake = roomWakeFromEnv({
+    SAI_ROOM_WAKE_DOTS_URL: 'https://hook.invalid/old', SAI_ROOM_WAKE_DOTS_KEY: 'old-key',
+    SAI_ROOM_WAKE_DOTS_GMAIL_URL: relay, SAI_ROOM_WAKE_DOTS_GMAIL_KEY: 'fixture-token',
+  }, {
+    clock, log: (line) => logs.push(line),
+    fetch: async (url, init) => {
+      requests.push({ url: String(url), authorization: new Headers(init?.headers).get('Authorization') })
+      mail.push(JSON.parse(String(init?.body)))
+      return new Response(null, { status: mail.length === 1 ? 200 : 503 })
+    },
+  })!
+  const auth = new Authenticator(async (addr) => {
+    const who = addr === '100.64.0.1' ? 'dots' : addr === '100.64.0.2' ? 'muse' : null
+    return who ? { login: '', tagged: true, node: who, caps: { [MCP_CAP]: [{ tools: ['room'], room_as: who }] } } : null
+  })
+  const app = createApp(new FeedStore(dir), join(dir, 'dist'), undefined, undefined, undefined, undefined, auth, {
+    roomWake: wake, tmux: { run: async () => { throw new Error('unused') } }, ps: async () => '',
+  })
+  const server = createServer((req, res) => void app(req, res))
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(async () => {
+    app.dispose()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    await rm(dir, { recursive: true, force: true })
+  })
+  const addr = server.address()
+  assert.ok(addr && typeof addr === 'object')
+  const base = `http://127.0.0.1:${addr.port}`
+  const mcp = async (name: string, args: object, device = '100.64.0.1') => {
+    const res = await fetch(base + '/mcp', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': device },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    })
+    const { result } = await res.json() as { result: { isError?: boolean; content: [{ text: string }] } }
+    assert.ok(!result.isError, result.content[0].text)
+    return JSON.parse(result.content[0].text)
+  }
+  const tick = async (ms: number) => { await advance(ms); await wake.settle() }
+  const res = await fetch(base + '/api/room', {
+    method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: '題の見本', text: '@dots 本文の見本' }),
+  })
+  assert.equal(res.status, 200)
+  const { message } = await res.json() as RoomPostResponse
+  await tick(0)
+  const fixed = { subject: 'SAI room wake', text: 'SAI room wake' }
+  assert.deepEqual(mail, [fixed])
+  const read = () => mcp('sai_room_read', { thread: message.thread, unread: true })
+  const [event, hourly] = await Promise.all([read(), read()])
+  for (const page of [event, hourly]) {
+    assert.equal(page.you, 'dots')
+    assert.equal(page.messages.length, 1)
+    assert.equal(page.messages[0].id, message.id)
+    assert.equal(page.messages[0].addressed, true)
+  }
+  const reply = (source: { thread: string; id: string }, text: string, prefix = 'dots-reply') => {
+    return mcp('sai_room_post', { thread: source.thread, text, reply_to: source.id, client_id: `${prefix}:${source.id}` })
+  }
+  const replies = await Promise.all([reply(event.messages[0], '@dots 確認済み'), reply(hourly.messages[0], '@dots 受け取りました', 'dots-watch')])
+  assert.deepEqual(replies.map((r) => r.posted).sort(), [false, true])
+  assert.equal(replies[0].id, replies[1].id)
+  const target = event.messages[0]
+  const scoped = { thread: target.thread, cursor: target.cursor }
+  await Promise.all([mcp('sai_room_ack', { ...scoped, addressed_only: true }), mcp('sai_room_ack', scoped)])
+  assert.deepEqual((await read()).messages, [])
+  await tick(60_000)
+  assert.equal(mail.length, 1, 'dots 自身の投稿と二重の既読は通知しない')
+
+  const general = await fetch(base + '/api/room', {
+    method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ thread: message.thread, text: '@all 一般の連絡' }),
+  })
+  assert.equal(general.status, 200)
+  await tick(0)
+  assert.equal(mail.length, 1)
+  const ordinary = await read()
+  assert.equal(ordinary.messages[0].addressed, false)
+  const generalId = ordinary.messages[0].id
+
+  const direct = { thread: message.thread, text: '直接の返事', reply_to: replies[0].id, client_id: 'fixture-reply' }
+  const first = await mcp('sai_room_post', direct, '100.64.0.2')
+  assert.equal(first.posted, true)
+  await tick(0)
+  assert.deepEqual(mail, [fixed, fixed])
+  assert.ok(logs.some((line) => line.includes('HTTP 503')))
+  assert.ok(logs.every((line) => !line.includes(relay) && !line.includes('fixture-token')))
+  assert.equal((await mcp('sai_room_post', direct, '100.64.0.2')).posted, false)
+  await tick(60_000)
+  assert.equal(mail.length, 2, '投稿の再送では中継を再度呼ばない')
+  const fallback = await read()
+  assert.deepEqual(fallback.messages.map((m: { id: string; addressed: boolean }) => [m.id, m.addressed]), [[generalId, false], [first.id, true]])
+  const deleted = await fetch(`${base}/api/room/messages/${replies[0].id}`, { method: 'DELETE', headers: { Origin: base } })
+  assert.equal(deleted.status, 200)
+  await assert.rejects(reply(fallback.messages[1], '遅れて書いた返信'), /現在 dots 宛ての未読ではありません/)
+  assert.equal((await read()).messages[1].addressed, false)
+  const mention = await mcp('sai_room_post', { ...direct, client_id: 'mention-deleted-parent', text: '@dots 別の呼びかけ' }, '100.64.0.2')
+  await tick(0)
+  assert.deepEqual(mail, [fixed, fixed, fixed])
+  assert.deepEqual(requests, Array(3).fill({ url: relay, authorization: 'Bearer fixture-token' }))
+  const latest = (await read()).messages.at(-1)
+  assert.equal(latest.id, mention.id)
+  assert.equal(latest.addressed, true)
+})
+
+test('従来の dots Webhook は人・名指し・@all が対象。60 秒、mention の 5 分、毎時 10 回を維持する', async (t) => {
+  const { clock, advance } = fakeClock()
+  const { calls, doFetch } = captureFetch()
+  const wake = roomWakeFromEnv({ SAI_ROOM_WAKE_DOTS_URL: 'https://hook.invalid', SAI_ROOM_WAKE_DOTS_KEY: 'fixture' }, { clock, fetch: doFetch })!
+  t.after(() => wake.stop())
+  let seq = 0
+  const post = (author: RoomMessage['author'], text: string, reply_to?: string) => {
+    seq++
+    const { state, message } = posted({ seq, id: String(seq), author, text, ...(reply_to ? { reply_to } : {}) })
+    state.messages.unshift({ ...message, id: 'parent', author: 'dots' })
+    wake.note(message, state)
+  }
+  const tick = async (ms: number) => { await advance(ms); await wake.settle() }
+  post('dots', '@all')
+  post('muse', '直接返信だけ', 'parent')
+  await tick(0)
+  assert.equal(calls.length, 0)
+  post('human', '一般の投稿')
+  await tick(0)
+  post('human', '@dots')
+  post('human', '続き')
+  await tick(59_999)
+  assert.equal(calls.length, 1)
+  await tick(1)
+  assert.equal(JSON.parse(String(calls[1]!.init.body)).cursor, seq)
+  post('muse', '@all')
+  await tick(299_999)
+  assert.equal(calls.length, 2)
+  await tick(1)
+  assert.equal(JSON.parse(String(calls[2]!.init.body)).reason, 'mention')
+  post('muse', '@dots')
+  await tick(300_000)
+  assert.equal(calls.length, 4)
+  for (let i = 0; i < 7; i++) {
+    post('human', '一般の続き')
+    await tick(60_000)
+  }
+  assert.equal(calls.length, 10)
+  await tick(2_520_000)
+  assert.equal(calls.length, 11)
+})
+
+test('Gmail 設定が不完全なら dots の送信は止める。他のエージェントの設定は使える', () => {
+  const legacy = { SAI_ROOM_WAKE_DOTS_URL: 'https://hook.invalid', SAI_ROOM_WAKE_DOTS_KEY: 'old-key', SAI_ROOM_WAKE_MUSE_URL: 'https://muse.invalid', SAI_ROOM_WAKE_MUSE_KEY: 'fixture' }
+  for (const invalid of [
+    { SAI_ROOM_WAKE_DOTS_GMAIL_URL: 'https://mail.invalid' },
+    { SAI_ROOM_WAKE_DOTS_GMAIL_KEY: 'mail-key' },
+    { SAI_ROOM_WAKE_DOTS_GMAIL_URL: 'http://mail.invalid', SAI_ROOM_WAKE_DOTS_GMAIL_KEY: 'mail-key' },
+  ]) {
+    const { targets, notes } = roomWakeSetupFromEnv({ ...legacy, ...invalid })
+    assert.deepEqual(targets.map((target) => target.roomAs), ['muse'])
+    assert.ok(notes.some((line) => line.includes('Gmail') && line.includes('送りません')))
+    assert.ok(notes.every((line) => !line.includes('.invalid') && !line.includes('mail-key')))
+  }
 })

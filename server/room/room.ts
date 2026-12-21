@@ -8,8 +8,12 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { advanceRoomRead, emptyRoom, isRoomUnread, parseRoom, pruneRoom, roomAck, roomAgentRefusal, roomTextRefusal, roomThreads, roomTitle } from '../../shared/room.ts'
+import { advanceRoomRead, emptyRoom, isRoomUnread, parseRoom, pruneRoom, ROOM_AGENT_STREAK_MAX, roomAck, roomAgentRefusal, roomAgentStreak, roomTextRefusal, roomThreads, roomTitle } from '../../shared/room.ts'
+import { dotsAddressedReason, dotsWakeAllowed } from '../../shared/roomWake.ts'
 import type { RoomAuthor, RoomMessage, RoomState, RoomThreadSummary, RoomVia } from '../../shared/room.ts'
+
+type OnRoomPosted = (message: RoomMessage, state: RoomState, current: () => Promise<RoomState>) => void
+type ReadMessage = RoomMessage & { addressed?: boolean }
 
 export const ROOM_FILE = 'room.json'
 /** ファイルの署名。rename で置き換えるので、書くたびに inode も変わる。無ければ空 */
@@ -44,6 +48,21 @@ export interface RoomPost {
   client_id?: string | undefined
 }
 
+/** 毎時と wake の自動返信だけを識別する。任意の鍵や元投稿と一致しない鍵は通常の投稿として扱う。 */
+function dotsReplyKind(p: Pick<RoomPost, 'author' | 'client_id' | 'reply_to'>): 'watch' | 'wake' | undefined {
+  if (p.author !== 'dots' || !p.reply_to) return undefined
+  if (p.client_id === `dots-watch:${p.reply_to}`) return 'watch'
+  if (p.client_id === `dots-reply:${p.reply_to}`) return 'wake'
+  return undefined
+}
+
+function dotsCanAck(state: RoomState, target: RoomMessage): boolean {
+  if (!dotsAddressedReason(state, target)) return false
+  if (roomAgentStreak(state.messages, target.thread) < ROOM_AGENT_STREAK_MAX) return true
+  // 返信が上限に達して停止した場合も、その元投稿の処理だけは完了できる。
+  return state.messages.some((m) => m.thread === target.thread && m.reply_to === target.id && !m.deleted_at && dotsReplyKind(m) !== undefined)
+}
+
 export interface RoomQuery {
   thread?: string | undefined
   /** この番号より後 */
@@ -60,7 +79,7 @@ export class RoomStore {
   readonly path: string
   private readonly now: () => number
   /** 新しい投稿が書けたあと。起こしの失敗で投稿を失敗にしないので、呼ぶ側が受けて投げない */
-  private readonly onPosted: ((message: RoomMessage, state: RoomState) => void) | undefined
+  private readonly onPosted: OnRoomPosted | undefined
   private state: RoomState | null = null
   /** `state` を読んだ・書いたときのファイルの署名 */
   private signed = ''
@@ -70,7 +89,7 @@ export class RoomStore {
   private version = 0
   private readonly born = Date.now()
 
-  constructor(path: string, now: () => number = Date.now, onPosted?: (message: RoomMessage, state: RoomState) => void) {
+  constructor(path: string, now: () => number = Date.now, onPosted?: OnRoomPosted) {
     this.path = path
     this.now = now
     this.onPosted = onPosted
@@ -166,7 +185,7 @@ export class RoomStore {
   }
 
   /** 古い順に `limit` 件。消した投稿は返さない */
-  async read(who: RoomAuthor, q: RoomQuery): Promise<{ messages: RoomMessage[]; more: boolean; ack: ReturnType<typeof roomAck> }> {
+  async read(who: RoomAuthor, q: RoomQuery): Promise<{ messages: ReadMessage[]; more: boolean; ack: ReturnType<typeof roomAck> }> {
     const state = await this.current()
     if (q.thread !== undefined && !state.threads.some((t) => t.id === q.thread)) throw new RoomRefusal('そのスレッドが見つかりません', 404)
     const hits = state.messages.filter(
@@ -177,12 +196,12 @@ export class RoomStore {
         (q.since === undefined || Date.parse(m.at) >= q.since) &&
         (!q.unread || isRoomUnread(m, who, state.reads[who])),
     )
-    const messages: RoomMessage[] = []
+    const messages: ReadMessage[] = []
     let chars = 0
     for (const m of hits) {
       chars += m.text.length
       if (messages.length >= q.limit || (messages.length > 0 && chars > q.maxChars)) break
-      messages.push(m)
+      messages.push(who === 'dots' ? { ...m, addressed: dotsWakeAllowed(state, m) !== null } : m)
     }
     return { messages, more: messages.length < hits.length, ack: roomAck(state, who, messages, q.thread) }
   }
@@ -199,9 +218,16 @@ export class RoomStore {
       const title = p.title === undefined ? undefined : roomTitle(p.title)
       if (p.client_id !== undefined && !CLIENT_ID.test(p.client_id)) throw new RoomRefusal('client_id は 128 字までの英数字と . _ : - にしてください')
       // 送り直しは、上限や閉じたスレッドの検査より先に見る（書けていたものを「断った」と返さない）
-      const before = p.client_id === undefined ? undefined : state.messages.find((m) => m.author === p.author && m.client_id === p.client_id)
+      const kind = dotsReplyKind(p)
+      const exact = p.client_id === undefined ? undefined : state.messages.find((m) => m.author === p.author && m.client_id === p.client_id)
+      const before = exact ?? (kind && state.messages.find((m) =>
+        m.thread === p.thread && m.reply_to === p.reply_to && dotsReplyKind(m) !== undefined,
+      ))
       if (before) {
-        const same = (before.deleted_at !== undefined || before.text === text) && (p.thread === undefined || before.thread === p.thread)
+        // 毎時と合図が同時に異なる文面を作っても、同じ投稿への自動返信は先に書けたものを返す。
+        const same = kind
+          ? before.reply_to === p.reply_to && before.thread === p.thread
+          : (before.deleted_at !== undefined || before.text === text) && (p.thread === undefined || before.thread === p.thread)
         if (!same) throw new RoomRefusal('その client_id は別の投稿で使っています', 409)
         return { state, result: { message: before, repeated: true } }
       }
@@ -212,7 +238,13 @@ export class RoomStore {
       const thread = p.thread === undefined ? undefined : state.threads.find((t) => t.id === p.thread)
       if (p.thread !== undefined && !thread) throw new RoomRefusal('そのスレッドが見つかりません', 404)
       if (thread?.closed_at) throw new RoomRefusal('このスレッドは人が閉じています', 409)
-      if (p.reply_to !== undefined && !state.messages.some((m) => m.id === p.reply_to && m.thread === p.thread)) throw new RoomRefusal('reply_to の投稿がこのスレッドにありません')
+      if (p.reply_to !== undefined) {
+        const parent = state.messages.find((m) => m.id === p.reply_to && m.thread === p.thread)
+        if (!parent) throw new RoomRefusal('reply_to の投稿がこのスレッドにありません')
+        if (kind === 'wake' && (!isRoomUnread(parent, 'dots', state.reads.dots) || !dotsWakeAllowed(state, parent))) {
+          throw new RoomRefusal('この投稿は現在 dots 宛ての未読ではありません', 409)
+        }
+      }
       const now = this.now()
       if (p.author !== 'human') {
         const stop = roomAgentRefusal(state, p.author, p.thread, now)
@@ -236,7 +268,7 @@ export class RoomStore {
     })
     if (!result.repeated && this.onPosted && this.state) {
       try {
-        this.onPosted(result.message, this.state)
+        this.onPosted(result.message, this.state, () => this.current())
       } catch {
         // 起こしの失敗で、書けた投稿を失敗にしない
       }
@@ -245,12 +277,21 @@ export class RoomStore {
   }
 
   /** 既読を `cursor` まで進める。`thread` があればそのスレッドだけ */
-  ack(who: RoomAuthor, cursor: number, thread?: string): Promise<void> {
+  ack(who: RoomAuthor, cursor: number, thread?: string, addressedOnly = false): Promise<void> {
     return this.mutate((state) => {
       // まだ無い番号まで読んだことにすると、これから来る投稿が未読に出ない
       if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor >= state.next_seq) throw new RoomRefusal('cursor は sai_room_read が返した番号にしてください')
       if (thread !== undefined && !state.threads.some((t) => t.id === thread)) throw new RoomRefusal('そのスレッドが見つかりません', 404)
       const was = state.reads[who]
+      if (addressedOnly) {
+        if (who !== 'dots' || !thread) throw new RoomRefusal('自動処理の既読には dots と対象の thread が必要です')
+        const target = state.messages.find((m) => m.thread === thread && m.seq === cursor)
+        if (!target) throw new RoomRefusal('対象の cursor はこのスレッドの投稿を指定してください')
+        if (cursor <= Math.max(was?.all ?? 0, was?.threads[thread] ?? 0)) return { state, result: undefined }
+        // since / after / limit で見えなかった未読も含めて、書き込みと同じ列で再確認する。
+        const first = state.messages.find((m) => m.thread === thread && isRoomUnread(m, who, was))
+        if (first !== target || !dotsCanAck(state, target)) throw new RoomRefusal('先に未読があるか、現在 dots 宛ての投稿ではないため既読を保留します', 409)
+      }
       const mark = advanceRoomRead(was, cursor, thread)
       if (was && (thread === undefined ? was.all === mark.all : was.threads[thread] === mark.threads[thread])) return { state, result: undefined }
       return { state: { ...state, reads: { ...state.reads, [who]: mark } }, result: undefined }

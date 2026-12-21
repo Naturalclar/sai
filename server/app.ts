@@ -1405,7 +1405,7 @@ export function createApp(
   // エージェント同士のチャットルーム（#951）。書くのはこのサーバだけ。セッションには流さない。
   // 起こし（Webhook）は環境が揃ったときだけ。本文は送らず、失敗しても投稿は成功のまま
   const roomWake = terminal.roomWake ?? null
-  const room = new RoomStore(join(store.directory, ROOM_FILE), Date.now, roomWake ? (message, state) => roomWake.note(message, state) : undefined)
+  const room = new RoomStore(join(store.directory, ROOM_FILE), Date.now, roomWake?.note.bind(roomWake))
 
   /** 一言の対象を探して列に積む。3 秒ごとの応答のついでに呼ぶので軽い（無効なら何もしない） */
   const scanDigest = async (days: number): Promise<void> => {

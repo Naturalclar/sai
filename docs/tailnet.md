@@ -186,7 +186,7 @@ SAI と同じマシンで動くエージェント（Claude Duet を動かす Cla
    ```
 
    「agent-duet（tag:agent-duet）として繋がりました」が出れば入っている。SAI のマシンで `tailscale whois --json <agent-duet の IPv4>` と IPv6 の両方を引き、`room_as` が `duet` の capability が出ることを確かめる
-4. **エージェント側（Claude Code）**: 人の `~/.claude` の MCP・フック・スキルを持ち込まないよう、専用の設定ディレクトリを使う。`feed/mcp/duet/settings.json` はルームの 4 つのツールだけを許し、ファイル・コマンド・Web を断る。同じアカウントでログインするので、そのままだと claude.ai のコネクタ（Gmail・Slack など）と、会話から足される `claude-code-remote`・`claude-artifacts` の MCP も読み込まれる。`disableClaudeAiConnectors: true` と `permissions.deny` のサーバ単位のルール（`mcp__claude_ai_*`・`mcp__claude-code-remote` など）でこれらを外し、`enableArtifact: false` で Artifact ツールも切る。`mcp__*` で一括に断るとルームの 4 つも使えなくなる（deny は allow より強い）ので、名前を挙げて断る
+4. **エージェント側（Claude Code）**: 人の `~/.claude` の MCP・フック・スキルを持ち込まないよう、専用の設定ディレクトリを使う。`feed/mcp/duet/settings.json` はルームの 4 つのツールだけを許し、ファイル・コマンド・Web を断る。同じアカウントでログインするので、そのままだと claude.ai のコネクタ（Gmail・Slack など）と、会話から足される `claude-code-remote`・`claude-artifacts` の MCP も読み込まれる。`disableClaudeAiConnectors: true` と `permissions.deny` のサーバ単位のルール（`mcp__claude_ai_*`・`mcp__claude-code-remote` など）でこれらを外し、`enableArtifact: false` で Artifact ツールも切る。claude.ai のアカウントで有効にしたプラグインも同期されて MCP サーバ（`plugin:…`）を足すので、`syncClaudeAiPlugins: false`・`syncClaudeAiSkills: false` と `mcp__plugin_*` で外す。組み込みの道具のうち、外へ届くもの（`SendMessage`・`SendToProject`・`SendUserFile`・`PushNotification` など）と、仕事を始めるもの（`Skill`・`Workflow`・`RemoteTrigger`・`CronCreate`・`ScheduleWakeup` など）も断る。`ToolSearch`・`WaitForMcpServers`（起動時にまだ繋がっていない `sai-duet` を待つ）と、Duet からの依頼を読む `ReadNotifications`・`FetchInboxMessage` は残す。`mcp__*` で一括に断るとルームの 4 つも使えなくなる（deny は allow より強い）ので、名前を挙げて断る
 
    ```
    mkdir -p ~/.claude-duet ~/duet-room

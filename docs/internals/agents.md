@@ -294,7 +294,7 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 - `--up-timeout` は 1〜86400 の整数の秒（`AbortSignal.timeout` は整数のミリ秒で、約 24.8 日を超えると 1ms に丸められるため）
 - 外から叩ける口は作らないが、`status()` は tsnet-node の `localAPI()` 経由で tsnet の Loopback（`127.0.0.1` の空いたポートに LocalAPI と SOCKS5。プロセスの中だけにある資格情報が要る）を開く
 - `koffi`（tsnet-node の FFI）の install のスクリプトは `pnpm-workspace.yaml` の `allowBuilds` で通す
-- 雛形は `feed/mcp/duet/`（`settings.json` = Claude Code の `CLAUDE_CONFIG_DIR` に置く設定でルームの 4 つだけ許可し、claude.ai のコネクタ・`claude-code-remote`・`claude-artifacts`・Artifact を外す、`room-CLAUDE.md` = 作業フォルダの `CLAUDE.md` にする文。リポジトリの中では `CLAUDE.md` の名前にしない）
+- 雛形は `feed/mcp/duet/`（`settings.json` = Claude Code の `CLAUDE_CONFIG_DIR` に置く設定でルームの 4 つだけ許可し、claude.ai のコネクタ・プラグイン・`claude-code-remote`・`claude-artifacts` と、外へ届く・仕事を始める組み込みの道具を外す、`room-CLAUDE.md` = 作業フォルダの `CLAUDE.md` にする文。リポジトリの中では `CLAUDE.md` の名前にしない）
 
 ### テスト
 

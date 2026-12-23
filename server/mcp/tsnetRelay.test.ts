@@ -2,13 +2,14 @@
 // 本物の tailnet には入らない: tsnet のノードは偽物（TsnetLike）を渡し、/mcp は偽の HTTP サーバにする
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import type { IncomingHttpHeaders, Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { acquireLock, parseOptions, runRelay, tagProblem, userLogLine } from '../../feed/mcp/sai-mcp-tsnet.ts'
+import { acquireLock, parseOptions, runRelay, stopOnSignal, tagProblem, userLogLine } from '../../feed/mcp/sai-mcp-tsnet.ts'
 import type { RelayOptions, TsnetLike } from '../../feed/mcp/sai-mcp-tsnet.ts'
 
 const TARGET = 'https://sai.example.ts.net/mcp'
@@ -141,6 +142,9 @@ test('sai-mcp-tsnet: 引数は 3 つと https の /mcp が揃わないと断る'
     ['--hostname', 'a', '--require-tag', 'tag:a', '--state-dir', '/tmp/x', 'https://u@sai.example.ts.net/mcp'],
     ['--hostname', 'a', '--require-tag', 'tag:a', '--state-dir', '/tmp/x', TARGET, 'extra'],
     ['--hostname', 'a', '--require-tag', 'tag:a', '--state-dir', '/tmp/x', '--up-timeout', 'x', TARGET],
+    ['--hostname', 'a', '--require-tag', 'tag:a', '--state-dir', '/tmp/x', '--up-timeout', '0.0015', TARGET],
+    ['--hostname', 'a', '--require-tag', 'tag:a', '--state-dir', '/tmp/x', '--up-timeout', '0', TARGET],
+    ['--hostname', 'a', '--require-tag', 'tag:a', '--state-dir', '/tmp/x', '--up-timeout', '2147484', TARGET],
     ['--hostname', 'a', '--require-tag', 'tag:a', '--state-dir', '/tmp/x', '--unknown', TARGET],
   ]
   for (const args of bad) assert.ok('error' in parseOptions(args), args.join(' '))
@@ -156,17 +160,58 @@ test('sai-mcp-tsnet: タグと状態の判定・ログイン用の URL を出さ
   assert.equal(userLogLine('tsnet running state path /x'), 'tsnet running state path /x')
 })
 
-test('sai-mcp-tsnet: 同じ state dir は 1 プロセスだけが使う。生きていない pid の残りは取り直す', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'sai-mcp-tsnet-'))
+test('sai-mcp-tsnet: 同じ state dir は 1 プロセスだけが使う。同時に取りに行っても片方だけ。外したあとは取り直せる', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'smt-'))
   try {
     const release = await acquireLock(dir)
-    await assert.rejects(acquireLock(dir, process.pid + 1), /別の中継/)
+    await assert.rejects(acquireLock(dir), /別の中継/)
     await release()
-    writeFileSync(join(dir, 'relay.pid'), '999999999')
-    const again = await acquireLock(dir)
-    assert.equal(readFileSync(join(dir, 'relay.pid'), 'utf-8'), String(process.pid))
-    await again()
+    assert.ok(!existsSync(join(dir, 'relay.lock')), '外すとソケットのファイルも消える')
+    const both = await Promise.allSettled([acquireLock(dir), acquireLock(dir)])
+    assert.deepEqual(
+      both.map((r) => r.status).sort(),
+      ['fulfilled', 'rejected'],
+      '同時に取りに行っても片方だけ',
+    )
+    for (const r of both) if (r.status === 'fulfilled') await r.value()
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('sai-mcp-tsnet: ロックを持ったプロセスが落ちて残ったソケットは、繋がらないので取り直す', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'smt-'))
+  try {
+    const path = join(dir, 'relay.lock')
+    // 別のプロセスでロックのソケットを開き、SIGKILL で落とす（ソケットのファイルだけが残る）
+    const child = spawn(process.execPath, ['-e', `require('node:net').createServer().listen(${JSON.stringify(path)}, () => console.log('ready'))`], { stdio: ['ignore', 'pipe', 'inherit'] })
+    await new Promise<void>((resolve) => child.stdout.once('data', () => resolve()))
+    await assert.rejects(acquireLock(dir), /別の中継/, '生きている間は取れない')
+    const exited = new Promise((resolve) => child.once('exit', resolve))
+    child.kill('SIGKILL')
+    await exited
+    assert.ok(existsSync(path), 'ソケットのファイルが残っている')
+    const release = await acquireLock(dir)
+    await release()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('sai-mcp-tsnet: シグナルで止められたら、ノードを閉じてロックを外してから終わる（2 回目以降は何もしない）', async () => {
+  const calls: string[] = []
+  const stop = stopOnSignal(
+    {
+      close: async () => {
+        calls.push('close')
+      },
+    },
+    async () => {
+      calls.push('release')
+    },
+    (code) => calls.push(`exit ${code}`),
+  )
+  await stop('SIGTERM')
+  await stop('SIGTERM')
+  assert.deepEqual(calls, ['close', 'release', 'exit 0'])
 })

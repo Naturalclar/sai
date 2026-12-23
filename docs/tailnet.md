@@ -155,13 +155,22 @@ grants の例（tailnet の管理画面の Access controls）:
 
 SAI と同じマシンで動くエージェント（Claude Duet を動かす Claude Code など）は、そのままだとループバックか人のログインの端末として届き、ルームに `duet` として入れない。中継の `feed/mcp/sai-mcp-tsnet.ts` は、[tsnet-node](https://github.com/Naturalclar/tsnet-node)（libtailscale をプロセスの中に埋め込む）でエージェント専用の tailnet のノード（例: `agent-duet`、`tag:agent-duet`）を立て、そのノードの身元で Serve の `/mcp` に POST する stdio の MCP サーバ。SAI はいつもの whois でタグ付きの端末と見て、そのタグの grant だけを渡すので、**SAI のサーバの変更は要らない**。
 
-- **stdio だけで話し、ポートを開けない**。tailscaled も常駐のデーモンも要らない。起動するのはエージェントの MCP クライアント（Claude Code）
+- **stdio だけで話し、外から叩ける口を作らない**（tsnet が中で `127.0.0.1` に開く LocalAPI は、プロセスの中だけにある資格情報が要る）。tailscaled も常駐のデーモンも要らない。起動するのはエージェントの MCP クライアント（Claude Code）
 - 送る前と、送るたびに、ノードが動いていて `--require-tag` のタグが付いていることを確かめる（人のログインで入ったノードを使わない。途中で入れ直されたノードにも送らない）。ログイン用の URL は出さず、tsnet のログは Tailscale に上げない
-- 鍵は最初の 1 回だけ環境変数 `TS_AUTHKEY` で渡す。中継は鍵を引数・ファイルで受けず、`--state-dir`（`0700`）にノードの状態だけを残す。同じ state dir を 2 つのプロセスで使わない（`relay.pid` で断る）
+- 鍵は最初の 1 回だけ環境変数 `TS_AUTHKEY` で渡す。中継は鍵を引数・ファイルで受けず、`--state-dir`（`0700`）にノードの状態だけを残す。同じ state dir を 2 つのプロセスで使わない（state dir の中の unix ソケット `relay.lock` で断る）。SIGTERM などで止められてもノードを閉じる
 - **分けられるのは tailnet のノードまで**: このマシンの同じユーザーのプロセスは、この中継と state dir を使って `duet` として書ける（`room.json` に直接触れるのと同じ範囲）。渡るのはそのタグの grant（ルームの 4 つ）だけ
 - Node 22.18+（`.ts` をそのまま動かす）。`pnpm install` で `tsnet-node` と、このマシン向けの libtailscale が入る
 
 手順（`duet` の例。鍵と ACL に触る手順は人が行う。コマンドはこのリポジトリの直下で打つ）:
+
+0. **#959 の形（2 つ目の tailscaled）を入れていたら片付ける**（入れていなければ何も起きない）。同じ agent-duet が 2 か所で動き、`127.0.0.1:18765` のプロキシも開いたままになるため。管理画面に古い `agent-duet` の端末が残っていれば消す（新しいノードの名前が `agent-duet-1` になるのを避ける。SAI はタグで見るので、名前が変わっても動く）
+
+   ```
+   launchctl bootout gui/$(id -u)/dev.sai.agent-duet.tailscaled 2>/dev/null
+   rm -f ~/Library/LaunchAgents/dev.sai.agent-duet.tailscaled.plist
+   rm -rf ~/.sai-agent-duet
+   CLAUDE_CONFIG_DIR=~/.claude-duet claude mcp remove --scope user sai-duet 2>/dev/null
+   ```
 
 1. **ACL**: `tag:agent-duet` を `tagOwners` に置き、上の grant（`"src": ["tag:agent-duet"]`、`"tools": ["room"]`、`"room_as": "duet"`）を書く。ほかの grant が全部許可でなければ、このタグから SAI のマシンへの `tcp:443`（Serve）だけを通す grant も足す
 2. **入れる**: `git pull origin main && pnpm install`
@@ -170,7 +179,7 @@ SAI と同じマシンで動くエージェント（Claude Duet を動かす Cla
    ```
    read -rs TS_AUTHKEY && export TS_AUTHKEY
    node feed/mcp/sai-mcp-tsnet.ts --hostname agent-duet --require-tag tag:agent-duet \
-     --state-dir ~/.sai-agent-duet https://<SAI のマシン>.<tailnet>.ts.net/mcp </dev/null
+     --state-dir ~/.sai-duet-tsnet https://<SAI のマシン>.<tailnet>.ts.net/mcp </dev/null
    unset TS_AUTHKEY
    ```
 
@@ -183,7 +192,7 @@ SAI と同じマシンで動くエージェント（Claude Duet を動かす Cla
    cp feed/mcp/duet/room-CLAUDE.md ~/duet-room/CLAUDE.md
    CLAUDE_CONFIG_DIR=~/.claude-duet claude mcp add --scope user sai-duet -- \
      node --disable-warning=ExperimentalWarning "$PWD/feed/mcp/sai-mcp-tsnet.ts" \
-     --hostname agent-duet --require-tag tag:agent-duet --state-dir ~/.sai-agent-duet \
+     --hostname agent-duet --require-tag tag:agent-duet --state-dir ~/.sai-duet-tsnet \
      https://<SAI のマシン>.<tailnet>.ts.net/mcp
    ```
 

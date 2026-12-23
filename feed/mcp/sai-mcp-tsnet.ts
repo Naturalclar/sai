@@ -6,19 +6,22 @@
 // tag:agent-duet）を立て、そのノードの身元で Serve の URL に POST する。SAI は whois でタグ付きの端末と見て、
 // そのタグの grant（tools: ["room"], room_as: "duet"）だけを渡す。中身の中継は sai-mcp.mjs の createBridge と同じ。
 //
-// - stdio だけで話す。ポートを開けない（ほかのプロセス・ブラウザから叩かれる口を作らない）。tailscaled も要らない
+// - stdio だけで話す。外から叩ける口を作らない（tsnet が中で 127.0.0.1 に開く LocalAPI は、プロセスの中だけにある資格情報が要る）。
+//   tailscaled も要らない
 // - 送る前と、送るたびに、ノードが動いていて --require-tag のタグが付いていることを確かめる（人のログインで入ったノードを使わない）
 // - ログイン用の URL は出さない（押すと人のアカウントでノードが入る）。tsnet のログは Tailscale に上げない
 // - 鍵は最初の 1 回だけ環境変数 TS_AUTHKEY で渡す。引数・ファイルでは受けない
-// - 同じ state dir を 2 つのプロセスで使わない（pid のファイルで断る）
+// - 同じ state dir を 2 つのプロセスで使わない（state dir の中の unix ソケットのロックで断る）。SIGTERM などで止められてもノードを閉じる
 //
 // 使い方（docs/tailnet.md の「同じマシンのエージェントを別の端末として入れる」）:
 //
 //   node feed/mcp/sai-mcp-tsnet.ts --hostname agent-duet --require-tag tag:agent-duet \
-//     --state-dir ~/.sai-agent-duet https://<SAI のマシン>.<tailnet>.ts.net/mcp
+//     --state-dir ~/.sai-duet-tsnet https://<SAI のマシン>.<tailnet>.ts.net/mcp
 //
 // stdout は MCP の配線そのものなので、ログは stderr にだけ書く。
-import { mkdir, chmod, open, readFile, unlink } from 'node:fs/promises'
+import { mkdir, chmod, lstat, unlink } from 'node:fs/promises'
+import { connect, createServer } from 'node:net'
+import type { Server } from 'node:net'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -72,7 +75,8 @@ export function parseOptions(argv: string[]): RelayOptions | { error: string } {
   }
   if (u.protocol !== 'https:' || u.pathname !== '/mcp' || u.search || u.username || u.password) return { error: `https://<SAI のマシン>.<tailnet>.ts.net/mcp の形にします（${target}）` }
   const upTimeoutSec = values['up-timeout'] === undefined ? 60 : Number(values['up-timeout'])
-  if (!Number.isFinite(upTimeoutSec) || upTimeoutSec <= 0) return { error: `--up-timeout は秒の数です（${values['up-timeout']}）` }
+  // AbortSignal.timeout は整数のミリ秒で、約 24.8 日を超えると 1ms に丸められるので、1 秒〜1 日の整数の秒にする
+  if (!Number.isInteger(upTimeoutSec) || upTimeoutSec < 1 || upTimeoutSec > 86_400) return { error: `--up-timeout は 1〜86400 の整数の秒です（${values['up-timeout']}）` }
   return { target, hostname, stateDir, requireTag, upTimeoutMs: upTimeoutSec * 1000 }
 }
 
@@ -103,34 +107,67 @@ export function guardedFetch(inner: BridgeFetch, check: () => Promise<string | n
   }
 }
 
-/** state dir を 1 つのプロセスだけが使うようにする（pid のファイル）。外す関数を返す */
-export async function acquireLock(dir: string, pid: number = process.pid): Promise<() => Promise<void>> {
-  const file = join(dir, 'relay.pid')
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const fh = await open(file, 'wx', 0o600)
-      await fh.writeFile(String(pid))
-      await fh.close()
-      return async () => {
-        const held = await readFile(file, 'utf-8').catch(() => '')
-        if (held.trim() === String(pid)) await unlink(file).catch(() => undefined)
-      }
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
-      const other = Number((await readFile(file, 'utf-8').catch(() => '')).trim())
-      if (Number.isInteger(other) && other > 0 && other !== pid && isAlive(other)) throw new Error(`${dir} は別の中継（pid ${other}）が使っています（同じノードを 2 つ立てない）`)
-      await unlink(file).catch(() => undefined)
-    }
-  }
-  throw new Error(`${dir} のロックを取れません`)
+/** ロックのソケットに誰かが繋がって待っているか（繋がれば、生きている中継が持っている） */
+function lockHeld(path: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const sock = connect(path)
+    sock.once('connect', () => {
+      sock.destroy()
+      resolve(true)
+    })
+    sock.once('error', () => resolve(false))
+  })
 }
 
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'EPERM'
+function listenOn(server: Server, path: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(path, () => {
+      server.off('error', reject)
+      resolve()
+    })
+  })
+}
+
+/**
+ * state dir を 1 つのプロセスだけが使うようにする。外す関数を返す。
+ * ロックは state dir の中の unix ソケット（`relay.lock`）で、listen は 1 つしか成功しない（2 つ同時に起動しても片方だけ取れる）。
+ * 持っていたプロセスが落ちるとソケットのファイルだけが残るが、繋がらないので残り物と分かる（pid の使い回しに惑わされない）。
+ * 残り物を消すのは、確かめる前と後で同じファイル（inode）のときだけ（その間に別のプロセスが作り直したものは消さない）
+ */
+export async function acquireLock(dir: string): Promise<() => Promise<void>> {
+  const path = join(dir, 'relay.lock')
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const server = createServer((sock) => sock.destroy())
+    try {
+      await listenOn(server, path)
+      server.unref()
+      return () => new Promise<void>((resolve) => server.close(() => resolve()))
+    } catch (err) {
+      server.close()
+      if ((err as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw err
+      const before = await lstat(path).catch(() => null)
+      if (await lockHeld(path)) throw new Error(`${dir} は別の中継が使っています（同じノードを 2 つ立てない）`)
+      const after = await lstat(path).catch(() => null)
+      if (before && after && before.ino === after.ino && before.dev === after.dev) await unlink(path).catch(() => undefined)
+    }
+  }
+  throw new Error(`${dir} のロックを取れません（別の中継が同時に起動した可能性があります）`)
+}
+
+/**
+ * SIGTERM / SIGINT / SIGHUP で止められたときに、ノードを閉じ（5 秒で諦める）、ロックを外して終わる関数を返す。
+ * MCP クライアントがシグナルで中継を止めても、ノードとロックを残さないため
+ */
+export function stopOnSignal(ts: Pick<TsnetLike, 'close'>, release: () => Promise<void>, exit: (code: number) => void): (signal: string) => Promise<void> {
+  let stopping = false
+  return async (signal) => {
+    if (stopping) return
+    stopping = true
+    log(`${signal} を受けたので止めます`)
+    await Promise.race([ts.close().catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 5000).unref())])
+    await release().catch(() => undefined)
+    exit(0)
   }
 }
 
@@ -224,6 +261,8 @@ async function main(): Promise<void> {
       if (kind === 'user') log(userLogLine(line))
     },
   })
+  const stop = stopOnSignal(ts, release, (code) => process.exit(code))
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.once(signal, () => void stop(signal))
   const code = await runRelay(opts, ts, process.stdin, (msg) => process.stdout.write(JSON.stringify(msg) + '\n'))
   await release()
   process.exit(code)

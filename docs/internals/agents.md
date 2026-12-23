@@ -290,7 +290,9 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 
 - tsnet-node の `TsnetServer`（`hostname` / `dir` / `advertiseTags` / 初回だけ `authKey` = `TS_AUTHKEY`）でノードを立て、`runRelay()` が `up()`（`--up-timeout` 秒で諦める）→ `status()` を `tagProblem()`（`BackendState` が `Running` で `Self.Tags` に `--require-tag`）で確かめてから stdin を読む。送るのは `createBridge()`（`sai-mcp.mjs` と同じ）に `guardedFetch()` で包んだ `ts.fetch` を渡したもの。**送るたびに `status()` を確かめ直し**、外れていればその要求はエラーで返す（remote-control の子として何日も動くので、途中で人のログインで入れ直されたノードに送らない）
 - `tsnet-node` は `main()` の中で動的に読む（テストはこのファイルを読んでも libtailscale を読まない）。`disableLogUpload()` でログを Tailscale に上げず、`logger` の `user` の行だけを `userLogLine()` を通して stderr に出す（ログイン用の URL は出さない）。stdout は MCP の配線
-- `--state-dir` は `0700` にし、`acquireLock()` の `relay.pid`（`wx` で作る。残っていても pid が生きていなければ取り直す）で 1 プロセスに限る
+- `--state-dir` は `0700` にし、`acquireLock()` が state dir の中の unix ソケット `relay.lock` を listen して 1 プロセスに限る（listen は 1 つしか成功しないので、同時に起動しても片方だけ。落ちて残ったソケットは繋がらないので取り直す。消すのは確かめる前後で同じ inode のときだけ）。`stopOnSignal()` が SIGTERM / SIGINT / SIGHUP でノードを閉じ（5 秒で諦める）、ロックを外して終わる
+- `--up-timeout` は 1〜86400 の整数の秒（`AbortSignal.timeout` は整数のミリ秒で、約 24.8 日を超えると 1ms に丸められるため）
+- 外から叩ける口は作らないが、`status()` は tsnet-node の `localAPI()` 経由で tsnet の Loopback（`127.0.0.1` の空いたポートに LocalAPI と SOCKS5。プロセスの中だけにある資格情報が要る）を開く
 - `koffi`（tsnet-node の FFI）の install のスクリプトは `pnpm-workspace.yaml` の `allowBuilds` で通す
 - 雛形は `feed/mcp/duet/`（`settings.json` = Claude Code の `CLAUDE_CONFIG_DIR` に置く設定でルームの 4 つだけ許可、`room-CLAUDE.md` = 作業フォルダの `CLAUDE.md` にする文。リポジトリの中では `CLAUDE.md` の名前にしない）
 

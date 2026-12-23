@@ -1,7 +1,7 @@
 // チャットルーム（#951）の画面の口。読む・人が書く・既読・投稿を消す・スレッドを閉じる・エージェントのアイコンを変える。
 //
-// - 書き込みは**同一オリジンのみ**（`isCrossOrigin()`）。加えて、**エージェントの端末（capability に `room` か `room_as` がある端末）からは断る**:
-//   エージェントの端末は人と同じログインで繋がるので、ここを開けると「人」として書ける（人の投稿は、エージェントだけで続く上限も戻す）
+// - 書き込みは**同一オリジンのみ**（`isCrossOrigin()`）。エージェントの端末（capability に `room` か `room_as` がある端末）は
+//   人と同じログインで繋がるが、`app.ts` の入口で画面の口を全部断っているので、ここには来ない（#953）。開けると「人」として書けて、エージェントだけで続く上限も戻せる
 // - セッション・cwd・ファイルには触らない。ターンも起こさない
 // - `createRoomRoutes(ctx)` は関数を作って返すだけ（`app.ts` を import しない。#807 の形）
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -9,8 +9,6 @@ import { PROFILE_ICON_ID, profileIconUrl } from '../../shared/profile.ts'
 import { isRoomAgent, ROOM_AGENTS, ROOM_TEXT_MAX, roomIconId, roomIconUrl } from '../../shared/room.ts'
 import type { RoomIconResponse, RoomPostRequest, RoomPostResponse, RoomResponse } from '../../shared/room.ts'
 import type { AppContext } from '../appContext.ts'
-import type { Identity } from '../auth.ts'
-import { isRoomDevice } from '../mcp/access.ts'
 import type { IconInfo, IconStore } from '../meta/icons.ts'
 import { RoomRefusal } from './room.ts'
 import type { RoomStore } from './room.ts'
@@ -117,13 +115,12 @@ export function createRoomRoutes(
     return json(res, { ok: true, message: done.message } satisfies RoomPostResponse)
   }
 
-  const roomHttp = async (req: IncomingMessage, res: ServerResponse, path: string, method: string, who: Identity, q: URLSearchParams) => {
+  const roomHttp = async (req: IncomingMessage, res: ServerResponse, path: string, method: string, q: URLSearchParams) => {
     try {
       const agent = ICON_PATH.exec(path)?.[1]
       if ((method === 'GET' || method === 'HEAD') && isRoomAgent(agent)) return await getIcon(req, res, roomIconId(agent), q.get('v'))
       if (method === 'GET' || method === 'HEAD') return path === ROOM_PATH ? await getRoom(req, res, q) : error(res, 404, 'not found')
       if (isCrossOrigin(req)) return error(res, 403, 'cross-origin request rejected')
-      if (isRoomDevice(who)) return error(res, 403, 'エージェントの端末からは、人として書く・変えることはできません（投稿は /mcp の sai_room_post を使ってください）')
       return await write(req, res, path, method, q)
     } catch (err) {
       if (err instanceof RoomRefusal) return error(res, err.status, err.message)

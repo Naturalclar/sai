@@ -219,6 +219,7 @@ import { createAddWorktree } from './git/worktreeAdd.ts'
 import type { WorktreeAdder } from './git/worktreeAdd.ts'
 import { subdirCodexFiles } from './git/codexConfigFiles.ts'
 import { treeOf, Worktrees } from './git/worktrees.ts'
+import { isRoomDevice } from './mcp/access.ts'
 import { createMcpRoutes } from './mcp/mcpRoutes.ts'
 import { MCP_SENDS_FILE, McpSendLimiter } from './mcp/sendLimit.ts'
 import { SkillStore } from './local/skills.ts'
@@ -262,6 +263,8 @@ export const MAX_META_BYTES = 4 * 1024
 const SESSIONS_PREFIX = '/api/sessions/'
 /** 返答のファイル（#603 / #768）を出さない相手への断り。**ファイルの有無・名前に触れない**（引く前に返す） */
 const FILE_DEVICE_REFUSAL = 'この端末からは読めません（返答のファイルと手順の出力を開けるのは、SAI を動かしているマシンのブラウザと、tailnet の本人の端末だけです）'
+/** エージェントの端末への断り（#953）。grant の `src` を書き間違えて自分の端末が当たった人も読むので、直し方まで書く */
+const AGENT_DEVICE_REFUSAL = 'この端末から使えるのは /mcp だけです（tailnet の ACL で room / room_as を与えたエージェントの端末のため）。自分の端末なら、その grant の src から外してください'
 /** 新しいセッションを始める（#314）。エンティティID は必ず `@` を含むので、`/api/sessions/<id>` と取り違えない */
 const NEW_SESSION_PATH = '/api/sessions/new'
 /** 新しいセッションを始められる場所（#319） */
@@ -4600,10 +4603,13 @@ export function createApp(
     }
     // タグ付きの端末（ユーザーがいない）は画面・REST を使えない。capability を与えた /mcp だけ
     if (who.kind === 'tagged') return error(res, 401, 'unauthorized: タグ付きの端末から使えるのは /mcp だけです')
-    // チャットルーム（#951）。書けるメソッドと相手の検査は `roomHttp()` の中
+    // エージェントの端末（capability に room / room_as）も、人と同じログインで繋がっていても /mcp だけ（#953）。
+    // 通すと、`send` が無くても画面の口から返信・新しいセッション・設定の変更ができる。読む口と静的ファイルも含めて断る
+    if (isRoomDevice(who)) return error(res, 403, AGENT_DEVICE_REFUSAL)
+    // チャットルーム（#951）。書けるメソッドの検査は `roomHttp()` の中
     if (isRoomPath(path)) {
       try {
-        return await roomHttp(req, res, path, method, who, q)
+        return await roomHttp(req, res, path, method, q)
       } catch (err) {
         return error(res, 500, err instanceof Error ? err.message : String(err))
       }

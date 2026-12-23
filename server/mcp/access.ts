@@ -101,7 +101,7 @@ export function parseMcpCaps(caps: CapMap): { scopes: Set<McpScope>; origins: Se
 
 /**
  * エージェントの端末か（#951）。capability に `room` か `room_as` があるもの（`room_as` の値が読めなくても当てる）。
- * 人と同じログインで繋がるので、画面の口から「人」として書かせないために見る
+ * 人と同じログインで繋がるので、`app.ts` の入口で見て、`/mcp` 以外を全部断る（#953。タグ付きの端末と同じ範囲にする）
  */
 export function isRoomDevice(who: Identity): boolean {
   if (who.kind === 'local') return false

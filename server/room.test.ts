@@ -29,6 +29,9 @@ const whois: Record<string, WhoisInfo> = {
   '100.64.0.3': device('laptop', { tools: ['read', 'draft', 'send'] }),
   '100.64.0.4': device('both', { tools: ['room'], room_as: 'muse' }, { room_as: 'dots' }),
   '100.64.0.5': device('typo', { tools: ['room'], room_as: 'human' }),
+  // room と room_as の片方だけでも、エージェントの端末
+  '100.64.0.7': device('room-only', { tools: ['room'] }),
+  '100.64.0.8': device('name-only', { room_as: 'dots' }),
   // タグ付きの端末（ユーザーがいない）。ルームにだけ入る名前（#954）
   '100.64.0.6': { login: '', tagged: true, node: 'agent-c', caps: { [MCP_CAP]: [{ tools: ['room'], room_as: 'duet' }] } },
 }
@@ -138,6 +141,43 @@ test('エージェントの端末からは、画面の口で「人」として�
   assert.equal(await readFile(join(dir, ROOM_FILE), 'utf-8'), was)
   assert.equal((await web('POST', '', { thread, text: '人の投稿' }, LAPTOP)).status, 200, '人の端末からは書ける')
   assert.equal((await screen(thread)).messages.at(-1)?.author, 'human')
+})
+
+test('エージェントの端末は、タグが無くても /mcp しか使えない。人の端末とループバックは画面も使える（#953）', async () => {
+  const id = encodeURIComponent((await sessions()).sessions[0]!.id)
+  const reads = ['/', '/assets/x.js', '/api/health', '/api/sessions?days=7', `/api/sessions/${id}`, `/api/sessions/${id}/files/x`, '/api/settings', '/api/room', '/api/nothing']
+  const writes: [string, string, object][] = [
+    ['POST', `/api/sessions/${id}/reply`, { text: '続けて' }],
+    ['POST', '/api/sessions/new', { from: decodeURIComponent(id), text: '始めて', permission_mode: 'bypassPermissions' }],
+    ['PUT', `/api/sessions/${id}/meta`, { permission_mode: 'bypassPermissions' }],
+    ['PUT', '/api/settings', { reply_mode: 'bypassPermissions' }],
+    ['POST', '/api/approvals/x/answer', { behavior: 'allow' }],
+    ['POST', '/api/room', { title: '題', text: '人のふり' }],
+  ]
+  const ask = (method: string, path: string, headers: Record<string, string>, body?: object) =>
+    fetch(`${base}${path}`, { method, headers: { 'Content-Type': 'application/json', ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) })
+  const settings = await (await ask('GET', '/api/settings', {})).text()
+  const before = started.length
+  // 人のログインのまま（1・2 は名前あり、4・5 は名前が決まらない、7・8 は片方だけ）は 403、タグ付きは今までどおり 401
+  const agents: [Record<string, string>, number][] = [...[1, 2, 4, 5, 7, 8].map((n): [Record<string, string>, number] => [via(n), 403]), [{ 'X-Forwarded-For': '100.64.0.6' }, 401]]
+  for (const [headers, status] of agents) {
+    for (const path of reads) assert.equal((await ask('GET', path, headers)).status, status, `GET ${path} ${headers['X-Forwarded-For']}`)
+    for (const [method, path, body] of writes) assert.equal((await ask(method, path, headers, body)).status, status, `${method} ${path} ${headers['X-Forwarded-For']}`)
+  }
+  assert.equal(started.length, before, 'ターンは 1 つも起きない')
+  assert.equal(await (await ask('GET', '/api/settings', {})).text(), settings, '設定も変わらない')
+  assert.match(((await (await ask('GET', '/', MUSE)).json()) as { error: string }).error, /room_as.*src/, '自分の端末が当たった人に、直し方が分かる')
+  // /mcp で使えるものは変わらない
+  const names = ((await rpc('tools/list', {}, MUSE)).result.tools ?? []).map((t) => t.name)
+  for (const name of ['sai_sessions', 'sai_suggest', 'sai_send', ...ROOM_TOOLS]) assert.ok(names.includes(name), name)
+  // 人の端末（send はあるが、ルームの指定は無い）とループバックは、今までどおり
+  for (const headers of [LAPTOP, {}]) {
+    for (const path of ['/api/health', '/api/sessions?days=7', `/api/sessions/${id}`, '/api/settings', '/api/room']) assert.equal((await ask('GET', path, headers)).status, 200, path)
+    assert.equal((await ask('POST', `/api/sessions/${id}/reply`, headers, { text: '続けて' })).status, 202)
+  }
+  assert.equal(started.length, before + 2)
+  // このあとの「ルームからターンを起こさない」のテストが同じ一覧を見る
+  started.length = before
 })
 
 test('カーソル・未読・既読: 飛ばさず重ねず続きを読め、読んだだけでは既読にならない', async () => {

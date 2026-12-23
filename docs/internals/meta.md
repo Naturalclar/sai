@@ -66,7 +66,7 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 
 - `GET/PUT/DELETE /api/room/icons/<agent>`（`server/room/roomRoutes.ts`）。同じ `IconStore` に固定の鍵（`shared/room.ts` の `roomIconId()` = `room:<agent>`）で置き、読み書きの中身は自分のアイコンと同じ `storeIcon()` / `getIcon()`。履歴も 1 つ
 - 人の分は持たず、自分のアイコン（`me`）を出す。応答の `icons` に載せ、`rev` にも混ぜる
-- 変えられるのは人だけ。`roomHttp()` の `isRoomDevice()` がエージェントの端末を断り、MCP のツールには出さない
+- 変えられるのは人だけ。`app.ts` の入口の `isRoomDevice()` がエージェントの端末を断り（#953）、MCP のツールには出さない
 
 ## 未読の印
 

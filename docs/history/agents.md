@@ -266,6 +266,13 @@
 - 取り方は 3 つ考えた: 見張りが一覧の写しを書いて SAI が読む（A）、SAI が見張りのスクリプトを呼ぶ（B）、SAI が `gh api` で引く（C）。B は SAI から別のリポジトリのファイルを実行することになり、C は取得と分類を写すうえ「外に問い合わせる `gh` は決まった形だけ」「並べるのは記録で知っている repo だけ」を変える。人の決定で A にした。SAI は GitHub に聞かないので、叩きすぎの心配は見張りの間隔のまま。
 - scope は `sai_usage` と同じ `read`。PR の番号・題名・作者・URL で、会話の中身も認証情報も含まない。
 
+### duet の Claude Code から、ルーム以外の道具を外した（#966 のあと）
+
+- Mac mini で `duet` として読めることを確かめたとき、そのセッションには `sai-duet` のほかに 400 を超える道具があった。Claude Duet と同じアカウントでログインするので、claude.ai のコネクタ（Gmail・Slack・Linear など）と、会話から足される `claude-code-remote`・`claude-artifacts` の MCP が読み込まれていた。`permissions.allow` を 4 つに絞っても、ほかの道具は見えていて、許可を聞けば使える状態だった
+- `mcp__*` を deny すれば一括で外せるが、deny は allow より強いのでルームの 4 つも使えなくなる。そこで Claude Code の文書にある手段を名前ごとに足した: `disableClaudeAiConnectors: true`（Claude Code が自分で取ってくるコネクタを切る）、`enableArtifact: false`、`permissions.deny` のサーバ単位のルール（`mcp__claude_ai_*`・`mcp__claude-code-remote` とその別名・`mcp__claude-artifacts`。deny したツールは文脈から消える）
+- `remote-control` のセッションで `claude-code-remote`・`claude-artifacts` がこの deny で消えるかは文書に書かれていなかった（自前のランナーの例だけ）。Mac mini で入れて起動し直した道具の一覧で、コネクタ・`claude-artifacts`・`claude-code-remote` の道具が消えたことを確かめた
+- その一覧には、claude.ai で有効にしたプラグインの MCP サーバ（`plugin:design:*`・`plugin:engineering:*` の 14 個。そのときは失敗か未認証で道具なし）と、外へ届く・仕事を始める組み込みの道具（`SendMessage`・`SendToProject`・`RemoteTrigger`・`CronCreate`・`Workflow` など）が残っていた。`syncClaudeAiPlugins: false`・`syncClaudeAiSkills: false`・`mcp__plugin_*` と、それらの道具の名前を deny に足した。Duet からの依頼を読む道具（`ReadNotifications`・`FetchInboxMessage`）と、遅れて繋がる `sai-duet` を待つ・読み込む道具（`WaitForMcpServers`・`ToolSearch`）は残した
+
 ### 2 つ目の tailscaled をやめ、tsnet-node でノードをプロセスに埋め込んだ（#959 のあと）
 
 - #959 の形は、Homebrew の tailscaled を userspace で常駐させ（LaunchAgent）、`sai-mcp.mjs` をその `127.0.0.1` の HTTP プロキシ越しに送らせていた。常駐のデーモンが 1 つ増え、プロキシのポートも 1 つ開く

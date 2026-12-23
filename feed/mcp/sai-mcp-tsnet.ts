@@ -107,6 +107,9 @@ export function guardedFetch(inner: BridgeFetch, check: () => Promise<string | n
   }
 }
 
+/** ロックのソケットのパスの上限（macOS の sun_path は 104 バイト。終端の分を引く） */
+export const MAX_LOCK_PATH_BYTES = 103
+
 /** ロックのソケットに誰かが繋がって待っているか（繋がれば、生きている中継が持っている） */
 function lockHeld(path: string): Promise<boolean> {
   return new Promise((resolve) => {
@@ -137,6 +140,8 @@ function listenOn(server: Server, path: string): Promise<void> {
  */
 export async function acquireLock(dir: string): Promise<() => Promise<void>> {
   const path = join(dir, 'relay.lock')
+  // unix ソケットのパスは macOS で 104 バイトまで。超えると Node は黙って切り詰めて listen し、残り物を消せなくなる
+  if (Buffer.byteLength(path) > MAX_LOCK_PATH_BYTES) throw new Error(`--state-dir が長すぎます（${path} が ${MAX_LOCK_PATH_BYTES} バイトを超える）。短い場所にしてください`)
   for (let attempt = 0; attempt < 2; attempt++) {
     const server = createServer((sock) => sock.destroy())
     try {

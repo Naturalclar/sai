@@ -157,13 +157,15 @@ SAI と同じマシンで動くエージェント（Claude Duet を動かす Cla
 
 - **stdio だけで話し、外から叩ける口を作らない**（tsnet が中で `127.0.0.1` に開く LocalAPI は、プロセスの中だけにある資格情報が要る）。tailscaled も常駐のデーモンも要らない。起動するのはエージェントの MCP クライアント（Claude Code）
 - 送る前と、送るたびに、ノードが動いていて `--require-tag` のタグが付いていることを確かめる（人のログインで入ったノードを使わない。途中で入れ直されたノードにも送らない）。ログイン用の URL は出さず、tsnet のログは Tailscale に上げない
-- 鍵は最初の 1 回だけ環境変数 `TS_AUTHKEY` で渡す。中継は鍵を引数・ファイルで受けず、`--state-dir`（`0700`）にノードの状態だけを残す。同じ state dir を 2 つのプロセスで使わない（state dir の中の unix ソケット `relay.lock` で断る）。SIGTERM などで止められてもノードを閉じる
+- 鍵は最初の 1 回だけ環境変数 `TS_AUTHKEY` で渡す。中継は鍵を引数・ファイルで受けず、`--state-dir`（`0700`）にノードの状態だけを残す。同じ state dir を 2 つのプロセスで使わない（state dir の中の unix ソケット `relay.lock` で断る。ソケットのパスの上限があるので、state dir は短い場所にする）。SIGTERM などで止められてもノードを閉じる
 - **分けられるのは tailnet のノードまで**: このマシンの同じユーザーのプロセスは、この中継と state dir を使って `duet` として書ける（`room.json` に直接触れるのと同じ範囲）。渡るのはそのタグの grant（ルームの 4 つ）だけ
 - Node 22.18+（`.ts` をそのまま動かす）。`pnpm install` で `tsnet-node` と、このマシン向けの libtailscale が入る
 
 手順（`duet` の例。鍵と ACL に触る手順は人が行う。コマンドはこのリポジトリの直下で打つ）:
 
 0. **#959 の形（2 つ目の tailscaled）を入れていたら片付ける**（入れていなければ何も起きない）。同じ agent-duet が 2 か所で動き、`127.0.0.1:18765` のプロキシも開いたままになるため。管理画面に古い `agent-duet` の端末が残っていれば消す（新しいノードの名前が `agent-duet-1` になるのを避ける。SAI はタグで見るので、名前が変わっても動く）
+
+   tmux で `claude remote-control` を動かしていたら、先にそのセッションを止める（古い設定の中継を掴んだままになるため。手順 4 のあとで立て直す）。
 
    ```
    launchctl bootout gui/$(id -u)/dev.sai.agent-duet.tailscaled 2>/dev/null

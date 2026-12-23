@@ -9,7 +9,7 @@ import type { IncomingHttpHeaders, Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { acquireLock, parseOptions, runRelay, stopOnSignal, tagProblem, userLogLine } from '../../feed/mcp/sai-mcp-tsnet.ts'
+import { MAX_LOCK_PATH_BYTES, acquireLock, parseOptions, runRelay, stopOnSignal, tagProblem, userLogLine } from '../../feed/mcp/sai-mcp-tsnet.ts'
 import type { RelayOptions, TsnetLike } from '../../feed/mcp/sai-mcp-tsnet.ts'
 
 const TARGET = 'https://sai.example.ts.net/mcp'
@@ -214,4 +214,9 @@ test('sai-mcp-tsnet: シグナルで止められたら、ノードを閉じて�
   await stop('SIGTERM')
   await stop('SIGTERM')
   assert.deepEqual(calls, ['close', 'release', 'exit 0'])
+})
+
+test('sai-mcp-tsnet: state dir が長すぎてロックのソケットのパスが上限を超えるときは、切り詰めずに断る', async () => {
+  const dir = join(tmpdir(), 'x'.repeat(MAX_LOCK_PATH_BYTES))
+  await assert.rejects(acquireLock(dir), /--state-dir が長すぎます/)
 })

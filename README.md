@@ -331,6 +331,7 @@ rsync -a --include='????-??-??.*.jsonl' --exclude='*' mini:~/.agent-feed/ ~/.age
 | `SAI_DIGEST_API_KEY` | `openai` のときの鍵（任意。`Authorization: Bearer`）。Ollama / LM Studio は不要 |
 | `JEV_API_KEY` | 許可のバブルに「許可して問題なさそうか」の確率を出すときの、Jev（TypeSafe AI）の鍵（#491）。**あるときだけ、許可のツール名・コマンド・パス・理由を TypeSafe AI に送る**（ファイルやメッセージの本文と cwd は送らない）。自分のメニューの「許可を Jev で予想する」で切れる（既定は入）。画面からは変えられない。「自動で常に許可」（#499。既定はしない）を入にすると、閾値以上の Claude の Bash の許可を自動で通す |
 | `SAI_ROOM_WAKE_MUSE_URL` / `SAI_ROOM_WAKE_MUSE_KEY` / `SAI_ROOM_WAKE_GROKBOT_URL` / `SAI_ROOM_WAKE_GROKBOT_KEY` / `SAI_ROOM_WAKE_DOTS_URL` / `SAI_ROOM_WAKE_DOTS_KEY` / `SAI_ROOM_WAKE_DUET_URL` / `SAI_ROOM_WAKE_DUET_KEY` | チャットルームの新着で、その名前の外部エージェントを起こす Webhook。**URL と鍵が両方あるときだけ**、HTTPS の送り先へ `Authorization: Bearer` 付きで合図を送る（投稿の本文も題名も載せない。起きた側が `/mcp` の `sai_room_read` で取りに来る）。画面からは変えられない。未設定なら何も送らない。送れなくてもルームへの投稿は成功する |
+| `TS_AUTHKEY` | 同じマシンのエージェントを tailnet の別の端末として繋ぐ中継（`feed/mcp/sai-mcp-tsnet.ts`）が、**初めて** tailnet に入るときのタグ付きの使い捨ての鍵（docs/tailnet.md）。入ったあとは要らないので、打ったシェルで消す。サーバは読まない |
 | `SAI_CLAUDE_ARGS` | 返信の `claude -p --resume` に足す引数。空白区切りで、空白を含む値は `"…"` か `'…'` で囲む。例: `--allowedTools "Bash(gh *)"`（許可モードとモデルは入力欄でセッションごとに選べる）。「返信と許可」の項を読んでから |
 | `SAI_CODEX_ARGS` | 開いている Codex の `codex queue` と、`SAI_CODEX_APP_SERVER=0` の `codex exec resume` に足す引数。例: `-s workspace-write` |
 | `SAI_CODEX_APP_SERVER_ARGS` | `codex app-server --stdio` に足す引数。空白を含む値は引用符で囲む。例: `-c sandbox_mode="workspace-write"` |

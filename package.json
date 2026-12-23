@@ -21,7 +21,8 @@
   },
   "dependencies": {
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "tsnet-node": "0.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

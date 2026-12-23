@@ -2,7 +2,7 @@
 // 本物の tailnet には入らない: tsnet のノードは偽物（TsnetLike）を渡し、/mcp は偽の HTTP サーバにする
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import type { IncomingHttpHeaders, Server } from 'node:http'
@@ -219,4 +219,23 @@ test('sai-mcp-tsnet: シグナルで止められたら、ノードを閉じて�
 test('sai-mcp-tsnet: state dir が長すぎてロックのソケットのパスが上限を超えるときは、切り詰めずに断る', async () => {
   const dir = join(tmpdir(), 'x'.repeat(MAX_LOCK_PATH_BYTES))
   await assert.rejects(acquireLock(dir), /--state-dir が長すぎます/)
+})
+
+test('duet の Claude Code 設定: 使えるのはルームの 4 つだけで、claude.ai のコネクタと会話側の MCP（claude-code-remote・claude-artifacts）は外す', () => {
+  const settings = JSON.parse(readFileSync(new URL('../../feed/mcp/duet/settings.json', import.meta.url), 'utf-8')) as {
+    disableClaudeAiConnectors?: boolean
+    enableArtifact?: boolean
+    permissions: { allow: string[]; deny: string[] }
+  }
+  assert.equal(settings.disableClaudeAiConnectors, true)
+  assert.equal(settings.enableArtifact, false)
+  assert.deepEqual(
+    settings.permissions.allow,
+    ['threads', 'read', 'post', 'ack'].map((t) => `mcp__sai-duet__sai_room_${t}`),
+  )
+  for (const rule of ['Bash', 'WebFetch', 'Artifact', 'mcp__claude_ai_*', 'mcp__claude-code-remote', 'mcp__Claude_Code_Remote', 'mcp__claude-artifacts']) {
+    assert.ok(settings.permissions.deny.includes(rule), rule)
+  }
+  // deny は allow より強いので、sai-duet に当たる deny（mcp__* など）を書くとルームも使えなくなる
+  assert.ok(!settings.permissions.deny.some((r) => r === '*' || r === 'mcp__*' || r.startsWith('mcp__sai-duet')))
 })

@@ -1,4 +1,6 @@
 {
+  "disableClaudeAiConnectors": true,
+  "enableArtifact": false,
   "permissions": {
     "allow": [
       "mcp__sai-duet__sai_room_threads",
@@ -17,7 +19,13 @@
       "WebFetch",
       "WebSearch",
       "Task",
-      "Agent"
+      "Agent",
+      "Artifact",
+      "mcp__claude_ai_*",
+      "mcp__claude-code-remote",
+      "mcp__Claude_Code_Remote",
+      "mcp__bf7c680d-5fdc-5ef4-b4a0-abadb619bf0a",
+      "mcp__claude-artifacts"
     ]
   }
 }

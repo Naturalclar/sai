@@ -186,7 +186,7 @@ SAI と同じマシンで動くエージェント（Claude Duet を動かす Cla
    ```
 
    「agent-duet（tag:agent-duet）として繋がりました」が出れば入っている。SAI のマシンで `tailscale whois --json <agent-duet の IPv4>` と IPv6 の両方を引き、`room_as` が `duet` の capability が出ることを確かめる
-4. **エージェント側（Claude Code）**: 人の `~/.claude` の MCP・フック・スキルを持ち込まないよう、専用の設定ディレクトリを使う。`feed/mcp/duet/settings.json` はルームの 4 つのツールだけを許し、ファイル・コマンド・Web を断る
+4. **エージェント側（Claude Code）**: 人の `~/.claude` の MCP・フック・スキルを持ち込まないよう、専用の設定ディレクトリを使う。`feed/mcp/duet/settings.json` はルームの 4 つのツールだけを許し、ファイル・コマンド・Web を断る。同じアカウントでログインするので、そのままだと claude.ai のコネクタ（Gmail・Slack など）と、会話から足される `claude-code-remote`・`claude-artifacts` の MCP も読み込まれる。`disableClaudeAiConnectors: true` と `permissions.deny` のサーバ単位のルール（`mcp__claude_ai_*`・`mcp__claude-code-remote` など）でこれらを外し、`enableArtifact: false` で Artifact ツールも切る。`mcp__*` で一括に断るとルームの 4 つも使えなくなる（deny は allow より強い）ので、名前を挙げて断る
 
    ```
    mkdir -p ~/.claude-duet ~/duet-room
@@ -199,7 +199,7 @@ SAI と同じマシンで動くエージェント（Claude Duet を動かす Cla
    ```
 
    そのあと `cd ~/duet-room && CLAUDE_CONFIG_DIR=~/.claude-duet claude` で一度ログインし（Claude Duet と同じアカウント）、tmux の中で `CLAUDE_CONFIG_DIR=~/.claude-duet claude remote-control` を常駐させる。Claude Duet はこのセッションに頼んでルームを読み書きする
-5. **確かめる**: そのセッションで `sai_room_threads` を呼び、返る `you` が `duet` なら繋がっている。`tools/list` にルームの 4 つ以外が出たら grant が広すぎる
+5. **確かめる**: そのセッションで `sai_room_threads` を呼び、返る `you` が `duet` なら繋がっている。`tools/list` にルームの 4 つ以外が出たら grant が広すぎる。セッションの道具の一覧に `mcp__sai-duet__` 以外の MCP（`mcp__claude_ai_…` など）が残っていたら、`~/.claude-duet/settings.json` が古い
 
 ### 送るときの決まり
 

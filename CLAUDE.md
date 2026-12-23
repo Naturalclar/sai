@@ -201,7 +201,7 @@ OpenCode (feed/opencode/sai.js) ─┘                           │
 - `turns` と「返信が終わった」は `Stop`（`eventKind() === 'turn'`）の行だけで数える。`first_user_text` は毎行に載せる
 - 日付の切り方は `Asia/Tokyo` 固定（`record.py` の `tz()` と `shared/entity.ts` の `TIME_ZONE`）
 - **SAI は外に出さない。** `127.0.0.1` / `localhost` / `::1` 以外への bind は `main.ts` が拒否する。デプロイ・ホスティング・Slack への送信はしない。出してよいのは tailnet までで `tailscale serve` 経由だけ（bind は変えない、funnel は使わない）。**例外は 3 つだけ**: `JEV_API_KEY` を置いたときの許可の予想（#491。`settings.json` の `jev` で切れる）と、人が確認の画面で押したときの PR のレビューの投稿（#526）と、ルームの起こし（`SAI_ROOM_WAKE_<名前>_URL` と `_KEY` が揃ったときだけ。本文は送らない）。外に問い合わせる `gh` は `server/git/` の決まった形だけ
-- **Serve 越しの認証は whois で突き合わせる**（`server/auth.ts`）。ヘッダがどちらも無いものだけがループバック。タグ付きの端末は画面・REST は 401 で、capability を与えた `/mcp` だけ。「聞けなかった」と「居ない」を混ぜない → `docs/internals/auth.md`
+- **Serve 越しの認証は whois で突き合わせる**（`server/auth.ts`）。ヘッダがどちらも無いものだけがループバック。タグ付きの端末は画面・REST は 401 で、capability を与えた `/mcp` だけ。ルームの指定がある端末も、タグが無くても `/mcp` だけ（403。#953）。「聞けなかった」と「居ない」を混ぜない → `docs/internals/auth.md`
 - **ブラウザから叩く書き込みの口は同一オリジンのみ**（`app.ts` の `isCrossOrigin()` を外さない）: 返信・新しいセッション・承認の答え・レビュー・一言の「変？」・既読・送信の停止など。**`cwd`・パス・ブランチはリクエストから受けず、セッションの行から取る**（新しいセッションも `from` の `cwd`）
 - **端末の経路（tmux）に新しい機能を足さない。新しい機能は SAI の経路（`-p` / app-server）に足す（#843）**
 - **「処理中の返信」はメモリと `~/.agent-feed/replying.json` の両方**（再起動で忘れると返信が二重に走る）。失敗は `Replying.failed` で画面に出す

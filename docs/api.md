@@ -4,6 +4,8 @@
 
 **`rev` を持つ 3 つ（`GET /api/sessions`・`GET /api/sessions/<id>`・`GET /api/feed`）は `ETag`（`rev` のハッシュ）を返し、`If-None-Match` が合えば本文なしの `304`**（#592。`Cache-Control: no-store` のままで、付けるのは画面）。
 
+**URL として読めない宛先（`//` など）は `400`**（身元と `Host` の確認が先なので、そこで断る相手には `401` / `403`）。
+
 | | |
 | --- | --- |
 | `GET /` | ビューア（`web/dist/index.html`） |

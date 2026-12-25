@@ -415,6 +415,18 @@ export function sessionIdFrom(path: string, suffix = ''): string | null {
 }
 
 /**
+ * リクエストの宛先を URL として読む。読めない（`//` や `http://[` など。node:http は形を検査せずに渡してくる）なら null で、
+ * 呼び出し側は 400 にする。相対の宛先を 127.0.0.1 に載せるだけで、ホストは使わない
+ */
+export function targetUrl(target: string | undefined): URL | null {
+  try {
+    return new URL(target ?? '/', 'http://127.0.0.1')
+  } catch {
+    return null
+  }
+}
+
+/**
  * 別オリジンからの POST か。ブラウザからコマンドが走るので、ローカルで開いている別サイトからの
  * CSRF でエージェントを走らせない。ブラウザは POST に Origin か Sec-Fetch-Site を必ず付ける。
  * どちらも無いのは curl などブラウザ以外なので通す（そもそもコマンドを直接叩ける相手）。
@@ -4528,7 +4540,7 @@ export function createApp(
     roomWake?.stop()
   }
 
-  const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+  const route = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     // 全リクエストに先に掛ける。tailnet 経由（Serve のヘッダ付き）は whois で本人を確かめ、合わなければ 401。
     // ヘッダ無しはループバックからの直アクセスだけ通す
     let who: Identity | null
@@ -4541,7 +4553,8 @@ export function createApp(
     // 接続元アドレスだけでは DNS rebinding を見分けられない。Serve 経由は whois で確かめるので Host は MagicDNS 名のまま通す
     if (who.kind === 'local' && !isLoopbackHostHeader(req.headers.host)) return error(res, 403, 'ローカルから使うときは Host が 127.0.0.1 / localhost / [::1] でなければなりません')
     const viewer = viewerOf(who)
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    const url = targetUrl(req.url)
+    if (!url) return error(res, 400, 'bad request target')
     const q = url.searchParams
     const path = url.pathname
     const isReply = path.startsWith(SESSIONS_PREFIX) && path.endsWith(REPLY_SUFFIX)
@@ -5429,6 +5442,20 @@ export function createApp(
     } catch (err) {
       // 表示側が壊れても記録側には影響しない
       return error(res, 500, err instanceof Error ? `${err.name}: ${err.message}` : String(err))
+    }
+  }
+  /**
+   * 入口。`route()` の中の try が受けなかった例外もここで受けて、**必ず解決する**（`main.ts` は結果を待たないので、投げるとプロセスごと落ちる）。
+   * 応答を書き始めたあとなら 500 に書き換えられないので、途中までの本文を読み切らせず接続を切る
+   */
+  const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    try {
+      await route(req, res)
+    } catch (err) {
+      // ここまで来るのは想定していない例外だけ。接続を切ると画面には理由が出ないので、サーバの端末に残す
+      console.error('リクエストの処理で想定外の例外:', err)
+      if (!res.headersSent) return error(res, 500, err instanceof Error ? `${err.name}: ${err.message}` : String(err))
+      if (!res.writableEnded) res.destroy()
     }
   }
   return Object.assign(handler, { dispose })

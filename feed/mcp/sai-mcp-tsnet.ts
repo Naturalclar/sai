@@ -172,6 +172,21 @@ export async function acquireLock(dir: string, onConnection: (sock: Socket) => v
   throw new Error(`${dir} のロックを取れません（別の中継が同時に起動した可能性があります）`)
 }
 
+/**
+ * ロックを取る。別の中継が持っていたら、少し待ってやり直す。定時の投稿（duet/linear-count.ts）が 1 回だけ起こした中継は
+ * 数秒で終わるので、その間に立ち上がったエージェントがルームのツールを失わないようにする（MCP クライアントが起動を待つのは 30 秒）
+ */
+export async function acquireLockSoon(dir: string, onConnection: (sock: Socket) => void, waitMs = 20_000, stepMs = 1000): Promise<() => Promise<void>> {
+  for (const until = Date.now() + waitMs; ; ) {
+    try {
+      return await acquireLock(dir, onConnection)
+    } catch (err) {
+      if (Date.now() >= until) throw err
+      await new Promise((resolve) => setTimeout(resolve, stepMs))
+    }
+  }
+}
+
 /** ロックのソケットで受ける、ルームへの新しい投稿 1 件（1 行の JSON `{"post":{…}}`） */
 export interface HandoverPost {
   title: string
@@ -327,7 +342,7 @@ async function main(): Promise<void> {
   const ready = new Promise<BridgeFetch>((resolve) => (onReady = resolve))
   let release: () => Promise<void>
   try {
-    release = await acquireLock(opts.stateDir, handover(opts.target, ready))
+    release = await acquireLockSoon(opts.stateDir, handover(opts.target, ready))
   } catch (err) {
     log(err instanceof Error ? err.message : String(err))
     process.exit(1)

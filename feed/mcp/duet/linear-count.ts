@@ -188,7 +188,9 @@ function runClaude(cfg: Config, dir: string, skip: number): Promise<string> {
       // 繋がるのを待たずに始めると、一覧のツールが見つからないまま終わることがある
       env: childEnv(process.env, { CLAUDE_CONFIG_DIR: cfg.claude_config_dir, CLAUDE_CODE_MCP_STARTUP_WAIT_MS: '30000' }),
       stdio: ['ignore', 'pipe', 'inherit'],
+      // SIGTERM だと claude は 143 で終わり、打ち切ったのかが分からない。残って次の日の分まで止めることも無いようにする
       timeout: CLAUDE_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
     })
     let out = ''
     child.stdout.setEncoding('utf8')

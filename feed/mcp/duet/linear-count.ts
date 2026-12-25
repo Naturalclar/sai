@@ -197,7 +197,10 @@ function runClaude(cfg: Config, dir: string, skip: number): Promise<string> {
     child.stdout.on('data', (chunk: string) => (out += chunk))
     child.once('error', (err) => reject(new Error(`claude を起動できません: ${err.message}`)))
     // 終了コードでは決めない（結果が取れていれば数えられる。取れていなければ readPage が理由を投げる）
-    child.once('close', (_code, signal) => (signal ? reject(new Error(`claude が ${CLAUDE_TIMEOUT_MS / 1000} 秒で終わりませんでした`)) : resolve(out)))
+    child.once('close', (_code, signal) => {
+      if (signal) log(`claude が ${CLAUDE_TIMEOUT_MS / 1000} 秒で終わらないので止めました`)
+      resolve(out)
+    })
   })
 }
 

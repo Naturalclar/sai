@@ -181,7 +181,8 @@ export async function acquireLockSoon(dir: string, onConnection: (sock: Socket) 
     try {
       return await acquireLock(dir, onConnection)
     } catch (err) {
-      if (Date.now() >= until) throw err
+      // 待って直るのは、ほかの中継が持っているときだけ（パスが長すぎる・権限が無いなどはすぐ返す）
+      if (Date.now() >= until || !(err instanceof Error && err.message.includes('別の中継'))) throw err
       await new Promise((resolve) => setTimeout(resolve, stepMs))
     }
   }

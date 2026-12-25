@@ -187,6 +187,7 @@ test('ロックがすぐ空くなら、待って取る。空かなければ今�
   await assert.rejects(acquireLockSoon(state, () => undefined, 30, 10), /別の中継/)
   setTimeout(() => void release(), 50)
   await (await acquireLockSoon(state, () => undefined, 5000, 10))()
+  await assert.rejects(acquireLockSoon(join(dir, 'x'.repeat(120)), () => undefined, 60_000, 60_000), /長すぎます/, '待っても直らないものは、すぐ返す')
 })
 
 test('SAI の断りは投げ、やり直しは決めた回数まで', async () => {

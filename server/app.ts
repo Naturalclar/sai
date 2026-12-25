@@ -5452,6 +5452,8 @@ export function createApp(
     try {
       await route(req, res)
     } catch (err) {
+      // ここまで来るのは想定していない例外だけ。接続を切ると画面には理由が出ないので、サーバの端末に残す
+      console.error('リクエストの処理で想定外の例外:', err)
       if (!res.headersSent) return error(res, 500, err instanceof Error ? `${err.name}: ${err.message}` : String(err))
       if (!res.writableEnded) res.destroy()
     }

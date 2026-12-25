@@ -291,6 +291,8 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 - tsnet-node の `TsnetServer`（`hostname` / `dir` / `advertiseTags` / 初回だけ `authKey` = `TS_AUTHKEY`）でノードを立て、`runRelay()` が `up()`（`--up-timeout` 秒で諦める）→ `status()` を `tagProblem()`（`BackendState` が `Running` で `Self.Tags` に `--require-tag`）で確かめてから stdin を読む。送るのは `createBridge()`（`sai-mcp.mjs` と同じ）に `guardedFetch()` で包んだ `ts.fetch` を渡したもの。**送るたびに `status()` を確かめ直し**、外れていればその要求はエラーで返す（remote-control の子として何日も動くので、途中で人のログインで入れ直されたノードに送らない）
 - `tsnet-node` は `main()` の中で動的に読む（テストはこのファイルを読んでも libtailscale を読まない）。`disableLogUpload()` でログを Tailscale に上げず、`logger` の `user` の行だけを `userLogLine()` を通して stderr に出す（ログイン用の URL は出さない）。stdout は MCP の配線
 - `--state-dir` は `0700` にし、`acquireLock()` が state dir の中の unix ソケット `relay.lock` を listen して 1 プロセスに限る（listen は 1 つしか成功しないので、同時に起動しても片方だけ。落ちて残ったソケットは繋がらないので取り直す。消すのは確かめる前後で同じ inode のときだけ）。`stopOnSignal()` が SIGTERM / SIGINT / SIGHUP でノードを閉じ（5 秒で諦める）、ロックを外して終わる
+- **ロックのソケットは投稿も 1 件ずつ受ける**（`handover()`）: 1 行の `{"post":{title,text,client_id}}` を `parseHandover()` で 3 つの文字列だけにし、`sai_room_post` の `tools/call` に組み直して `guardedFetch()` で送り、SAI の応答を 1 行で返して切る。ノードが上がる前に来たものは `runRelay()` の `onReady` を待つ。何も書かずに切るもの（`lockHeld()` の確かめ）には何もしない。JSON-RPC をそのまま受けないのは、ルームを読む口を手元に開けないため（state dir は `0700` なので、届くのは同じユーザーだけ）
+- **毎朝の件数の投稿**（`feed/mcp/duet/linear-count.ts`）: launchd が `post` を 1 回動かす。`claudeArgs()` が `claude -p` を一覧のツール 1 つに絞り（`--setting-sources ''` で duet の設定を読ませず、`allowedMcpServers` を Linear の URL だけにして中継とほかのコネクタを起こさない）、`readPage()` が `stream-json` の `tool_use` の入力を `listInput()` と突き合わせてから `tool_result` を数える（モデルの文は読まない）。どこかが違えば数えずに「読めない」。`send()` はソケットに渡し、誰も待っていなければ同じ state dir で中継を子として起こしてから渡す。同じ日の 2 回目は `client_id` の重なりで SAI が断るので、投稿済みとして終わる
 - `--up-timeout` は 1〜86400 の整数の秒（`AbortSignal.timeout` は整数のミリ秒で、約 24.8 日を超えると 1ms に丸められるため）
 - 外から叩ける口は作らないが、`status()` は tsnet-node の `localAPI()` 経由で tsnet の Loopback（`127.0.0.1` の空いたポートに LocalAPI と SOCKS5。プロセスの中だけにある資格情報が要る）を開く
 - `koffi`（tsnet-node の FFI）の install のスクリプトは `pnpm-workspace.yaml` の `allowBuilds` で通す
@@ -299,4 +301,4 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 
 ### テスト
 
-- `server/mcp/mcp.test.ts`（whois を差し替えた本物の `createApp`）と `server/mcp/bridge.test.ts`（中継を子プロセスで立てる）。同じマシンのエージェント用の中継は `server/mcp/tsnetRelay.test.ts`（tsnet のノードは偽物の `TsnetLike`、`/mcp` は偽の HTTP。本物の tailnet に入るところは docs/tailnet.md の手順 3・5 で手で確かめる）。
+- `server/mcp/mcp.test.ts`（whois を差し替えた本物の `createApp`）と `server/mcp/bridge.test.ts`（中継を子プロセスで立てる）。同じマシンのエージェント用の中継は `server/mcp/tsnetRelay.test.ts`（tsnet のノードは偽物の `TsnetLike`、`/mcp` は偽の HTTP。本物の tailnet に入るところは docs/tailnet.md の手順 3・5 で手で確かめる）。毎朝の件数の投稿は `server/mcp/linearCount.test.ts`（`claude -p` の出力は作り物、ルームは一時フォルダの本物の `RoomStore`）。

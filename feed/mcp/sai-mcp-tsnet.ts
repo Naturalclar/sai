@@ -12,6 +12,8 @@
 // - ログイン用の URL は出さない（押すと人のアカウントでノードが入る）。tsnet のログは Tailscale に上げない
 // - 鍵は最初の 1 回だけ環境変数 TS_AUTHKEY で渡す。引数・ファイルでは受けない
 // - 同じ state dir を 2 つのプロセスで使わない（state dir の中の unix ソケットのロックで断る）。SIGTERM などで止められてもノードを閉じる
+// - そのソケットは、同じマシンの同じユーザーから**ルームへの新しい投稿 1 件**だけも受ける（`handover()`。定時の投稿 duet/linear-count.ts が、
+//   このノードを使っている間でも投稿できるように）。読む・既読にする・ほかのツールは受けない
 //
 // 使い方（docs/tailnet.md の「同じマシンのエージェントを別の端末として入れる」）:
 //
@@ -21,7 +23,7 @@
 // stdout は MCP の配線そのものなので、ログは stderr にだけ書く。
 import { mkdir, chmod, lstat, unlink } from 'node:fs/promises'
 import { connect, createServer } from 'node:net'
-import type { Server } from 'node:net'
+import type { Server, Socket } from 'node:net'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -137,17 +139,27 @@ function listenOn(server: Server, path: string): Promise<void> {
  * ロックは state dir の中の unix ソケット（`relay.lock`）で、listen は 1 つしか成功しない（2 つ同時に起動しても片方だけ取れる）。
  * 持っていたプロセスが落ちるとソケットのファイルだけが残るが、繋がらないので残り物と分かる（pid の使い回しに惑わされない）。
  * 残り物を消すのは、確かめる前と後で同じファイル（inode）のときだけ（その間に別のプロセスが作り直したものは消さない）
+ * 繋いできたものは `onConnection` に渡す（既定はすぐ切る）。外すときは、繋がっているものも切る（待たない）
  */
-export async function acquireLock(dir: string): Promise<() => Promise<void>> {
+export async function acquireLock(dir: string, onConnection: (sock: Socket) => void = (sock) => sock.destroy()): Promise<() => Promise<void>> {
   const path = join(dir, 'relay.lock')
   // unix ソケットのパスは macOS で 104 バイトまで。超えると Node は黙って切り詰めて listen し、残り物を消せなくなる
   if (Buffer.byteLength(path) > MAX_LOCK_PATH_BYTES) throw new Error(`--state-dir が長すぎます（${path} が ${MAX_LOCK_PATH_BYTES} バイトを超える）。短い場所にしてください`)
   for (let attempt = 0; attempt < 2; attempt++) {
-    const server = createServer((sock) => sock.destroy())
+    const open = new Set<Socket>()
+    const server = createServer((sock) => {
+      open.add(sock)
+      sock.once('close', () => open.delete(sock))
+      onConnection(sock)
+    })
     try {
       await listenOn(server, path)
       server.unref()
-      return () => new Promise<void>((resolve) => server.close(() => resolve()))
+      return () =>
+        new Promise<void>((resolve) => {
+          server.close(() => resolve())
+          for (const sock of open) sock.destroy()
+        })
     } catch (err) {
       server.close()
       if ((err as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw err
@@ -158,6 +170,69 @@ export async function acquireLock(dir: string): Promise<() => Promise<void>> {
     }
   }
   throw new Error(`${dir} のロックを取れません（別の中継が同時に起動した可能性があります）`)
+}
+
+/** ロックのソケットで受ける、ルームへの新しい投稿 1 件（1 行の JSON `{"post":{…}}`） */
+export interface HandoverPost {
+  title: string
+  text: string
+  client_id: string
+}
+
+/** 1 行の上限（バイトではなく字。ルームの本文の上限 8000 字に余裕を足したもの） */
+const HANDOVER_MAX_CHARS = 20_000
+/** 何も流れないまま待つ上限。ノードが上がるまで（既定 60 秒）と、投稿の返事の分 */
+const HANDOVER_IDLE_MS = 120_000
+
+/** 受けた 1 行を投稿として読む。3 つの文字列だけを取り出し、形が違えば null（thread・reply_to やほかのツールは受けない） */
+export function parseHandover(line: string): HandoverPost | null {
+  let post: Record<string, unknown> | undefined
+  try {
+    post = (JSON.parse(line) as { post?: Record<string, unknown> } | null)?.post
+  } catch {
+    return null
+  }
+  const { title, text, client_id } = post ?? {}
+  if (typeof title !== 'string' || typeof text !== 'string' || typeof client_id !== 'string') return null
+  return title && text && client_id ? { title, text, client_id } : null
+}
+
+/**
+ * ロックのソケットに来た投稿 1 件を `sai_room_post` で送り、SAI の JSON-RPC の応答をそのまま 1 行で返す。
+ * ノードが上がる前に来たものは `ready` を待つ。何も書かずに切ったもの（ロックの確かめ）には何もしない
+ */
+export function handover(target: string, ready: Promise<BridgeFetch>): (sock: Socket) => void {
+  const answer = async (line: string): Promise<unknown> => {
+    const post = parseHandover(line)
+    if (!post) return { error: { message: '受けられるのは {"post":{"title","text","client_id"}} の 1 行だけです' } }
+    let reply: unknown
+    await createBridge(target, (msg) => (reply = msg), await ready)(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'sai_room_post', arguments: post } }))
+    return reply ?? { error: { message: 'SAI から返事がありません' } }
+  }
+  return (sock) => {
+    let buf = ''
+    let taken = false
+    sock.on('error', () => sock.destroy())
+    sock.setTimeout(HANDOVER_IDLE_MS, () => sock.destroy())
+    sock.setEncoding('utf8')
+    sock.on('data', (chunk: string) => {
+      if (taken) return
+      buf += chunk
+      const end = buf.indexOf('\n')
+      if (end < 0) {
+        if (buf.length > HANDOVER_MAX_CHARS) sock.destroy()
+        return
+      }
+      taken = true
+      answer(buf.slice(0, end)).then(
+        (reply) => sock.end(JSON.stringify(reply) + '\n'),
+        (err: unknown) => {
+          log(`投稿を渡せませんでした: ${err instanceof Error ? err.message : String(err)}`)
+          sock.destroy()
+        },
+      )
+    })
+  }
 }
 
 /**
@@ -186,9 +261,9 @@ export interface TsnetLike {
 
 /**
  * ノードを上げてタグを確かめ、stdin の 1 行 = 1 通を SAI に中継する。stdin が閉じたら走っているものを待ってノードを閉じる。
- * 終了コードを返す（0: 正常、1: 繋がらない・タグが無い）
+ * 終了コードを返す（0: 正常、1: 繋がらない・タグが無い）。`onReady` には、タグを確かめてから送る fetch を渡す（`handover()` 用）
  */
-export async function runRelay(opts: RelayOptions, ts: TsnetLike, stdin: NodeJS.ReadableStream, write: (msg: unknown) => void): Promise<number> {
+export async function runRelay(opts: RelayOptions, ts: TsnetLike, stdin: NodeJS.ReadableStream, write: (msg: unknown) => void, onReady: (send: BridgeFetch) => void = () => undefined): Promise<number> {
   try {
     await ts.up({ signal: AbortSignal.timeout(opts.upTimeoutMs) })
   } catch (err) {
@@ -212,7 +287,9 @@ export async function runRelay(opts: RelayOptions, ts: TsnetLike, stdin: NodeJS.
   }
   log(`${opts.hostname}（${opts.requireTag}）として繋がりました。送り先: ${opts.target}（stdin が閉じたら終わります）`)
 
-  const forward = createBridge(opts.target, write, guardedFetch((target, init) => ts.fetch(target, init), check))
+  const send = guardedFetch((target, init) => ts.fetch(target, init), check)
+  onReady(send)
+  const forward = createBridge(opts.target, write, send)
   const inflight = new Set<Promise<void>>()
   let buf = ''
   stdin.setEncoding('utf8')
@@ -246,9 +323,11 @@ async function main(): Promise<void> {
   }
   await mkdir(opts.stateDir, { recursive: true, mode: 0o700 })
   await chmod(opts.stateDir, 0o700)
+  let onReady: (send: BridgeFetch) => void = () => undefined
+  const ready = new Promise<BridgeFetch>((resolve) => (onReady = resolve))
   let release: () => Promise<void>
   try {
-    release = await acquireLock(opts.stateDir)
+    release = await acquireLock(opts.stateDir, handover(opts.target, ready))
   } catch (err) {
     log(err instanceof Error ? err.message : String(err))
     process.exit(1)
@@ -268,7 +347,7 @@ async function main(): Promise<void> {
   })
   const stop = stopOnSignal(ts, release, (code) => process.exit(code))
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.once(signal, () => void stop(signal))
-  const code = await runRelay(opts, ts, process.stdin, (msg) => process.stdout.write(JSON.stringify(msg) + '\n'))
+  const code = await runRelay(opts, ts, process.stdin, (msg) => process.stdout.write(JSON.stringify(msg) + '\n'), onReady)
   await release()
   process.exit(code)
 }

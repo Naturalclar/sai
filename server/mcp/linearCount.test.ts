@@ -8,7 +8,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { LABEL, PAGE, TOOL, childEnv, claudeArgs, countIssues, handOver, listInput, parseConfig, plist, postOf, readPage, readReply, retry, send, stableNode } from '../../feed/mcp/duet/linear-count.ts'
 import type { Config } from '../../feed/mcp/duet/linear-count.ts'
-import { acquireLock, handover, parseHandover } from '../../feed/mcp/sai-mcp-tsnet.ts'
+import { acquireLock, acquireLockSoon, handover, parseHandover } from '../../feed/mcp/sai-mcp-tsnet.ts'
 import type { BridgeFetch } from '../../feed/mcp/sai-mcp.mjs'
 import { RoomStore } from '../room/room.ts'
 import type { McpAccess } from './access.ts'
@@ -179,6 +179,14 @@ process.stdin.resume().on('end', async () => { await release(); process.exit(0) 
   const broken = join(state, 'broken.mjs')
   writeFileSync(broken, 'process.exit(1)\n')
   await assert.rejects(send(config(state), postOf(3, LINK, DAY), broken), /起こせませんでした/)
+})
+
+test('ロックがすぐ空くなら、待って取る。空かなければ今までどおり断る', async () => {
+  const state = mkdtempSync(join(dir, 'soon-'))
+  const release = await acquireLock(state)
+  await assert.rejects(acquireLockSoon(state, () => undefined, 30, 10), /別の中継/)
+  setTimeout(() => void release(), 50)
+  await (await acquireLockSoon(state, () => undefined, 5000, 10))()
 })
 
 test('SAI の断りは投げ、やり直しは決めた回数まで', async () => {

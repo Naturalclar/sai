@@ -273,9 +273,7 @@ https://…（config.json の link）
 
    ```
    mkdir -p -m 700 ~/.sai-linear-count
-   cat > ~/.sai-linear-count/config.json <<'JSON'
-   { "target": "https://<SAI のマシン>.<tailnet>.ts.net/mcp", "link": "https://<投稿に添えるページ>" }
-   JSON
+   printf '%s\n' '{ "target": "https://<SAI のマシン>.<tailnet>.ts.net/mcp", "link": "https://<投稿に添えるページ>" }' > ~/.sai-linear-count/config.json
    ```
 
    手順 3・4 で既定と違う名前を使ったなら `hostname`・`tag`・`state_dir`・`claude_config_dir` も書く。`model`（既定 `haiku`）も変えられる
@@ -295,11 +293,11 @@ https://…（config.json の link）
    launchctl print gui/$(id -u)/dev.sai.linear-count | grep -E 'state =|"Hour"|"Minute"'
    ```
 
-5. 最初の 1 件を、launchd から本当に投稿する。ログに「投稿しました」と出る（その日の 9:00 の分はこれで済んだことになる）
+5. 最初の 1 件を、launchd から本当に投稿する。1 分ほどでログに「投稿しました（12 件）」のように**件数まで**出る。Ctrl+C で抜ける（「件数は読めず」なら、launchd からはログインを読めていない。どちらでも、その日の分はこれで済んだことになる）
 
    ```
    launchctl kickstart gui/$(id -u)/dev.sai.linear-count
-   tail -f ~/.sai-linear-count/log
+   tail -F ~/.sai-linear-count/log
    ```
 
 止めるとき:

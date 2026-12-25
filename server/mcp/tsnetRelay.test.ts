@@ -221,29 +221,33 @@ test('sai-mcp-tsnet: state dir が長すぎてロックのソケットのパス�
   await assert.rejects(acquireLock(dir), /--state-dir が長すぎます/)
 })
 
-test('duet の Claude Code 設定: 使えるのはルームの 4 つだけで、claude.ai のコネクタ・プラグインと会話側の MCP、外へ届く・仕事を始める組み込みの道具は外す', () => {
+test('duet の Claude Code 設定: 使えるのはルームの 4 つと見回りの予定の 3 つ（作る・消すは人に聞く）だけで、claude.ai のコネクタ・プラグインと会話側の MCP、外へ届く・仕事を始める組み込みの道具は外す', () => {
   const settings = JSON.parse(readFileSync(new URL('../../feed/mcp/duet/settings.json', import.meta.url), 'utf-8')) as {
     disableClaudeAiConnectors?: boolean
     enableArtifact?: boolean
     syncClaudeAiPlugins?: boolean
-    permissions: { allow: string[]; deny: string[] }
+    permissions: { allow: string[]; ask: string[]; deny: string[] }
   }
   assert.equal(settings.disableClaudeAiConnectors, true)
   assert.equal(settings.enableArtifact, false)
   assert.equal(settings.syncClaudeAiPlugins, false)
   assert.deepEqual(
     settings.permissions.allow,
-    ['threads', 'read', 'post', 'ack'].map((t) => `mcp__sai-duet__sai_room_${t}`),
+    [...['threads', 'read', 'post', 'ack'].map((t) => `mcp__sai-duet__sai_room_${t}`), 'CronList'],
   )
+  // ルームの投稿に釣られて予定を作らせないため、作る・消すは毎回人に聞く
+  assert.deepEqual(settings.permissions.ask, ['CronCreate', 'CronDelete'])
   for (const rule of [
     'Bash', 'WebFetch', 'Artifact', 'Skill', 'Workflow', 'SendMessage', 'SendToProject', 'SendUserFile', 'PushNotification',
-    'RemoteTrigger', 'CronCreate', 'ScheduleWakeup', 'SavePlugin',
+    'RemoteTrigger', 'ScheduleWakeup', 'SavePlugin',
     'mcp__claude_ai_*', 'mcp__claude-code-remote', 'mcp__Claude_Code_Remote', 'mcp__claude-artifacts', 'mcp__plugin_*',
   ]) {
     assert.ok(settings.permissions.deny.includes(rule), rule)
   }
   // deny は allow より強いので、sai-duet に当たる deny（mcp__* など）を書くとルームも使えなくなる
   assert.ok(!settings.permissions.deny.some((r) => r === '*' || r === 'mcp__*' || r.startsWith('mcp__sai-duet')))
+  // deny は allow・ask より強いので、使うものが deny に残っていれば見回りは動かない
+  for (const rule of [...settings.permissions.allow, ...settings.permissions.ask]) assert.ok(!settings.permissions.deny.includes(rule), rule)
   // 遅れて繋がる sai-duet を待つ・読み込む道具と、Duet からの依頼を読む道具は残す
   for (const keep of ['ToolSearch', 'WaitForMcpServers', 'ReadNotifications', 'FetchInboxMessage']) {
     assert.ok(!settings.permissions.deny.includes(keep), keep)

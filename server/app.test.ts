@@ -920,7 +920,7 @@ test('POST reply: tailscale serve 経由（Host が ts.net）でも SAI_URL は�
   const status = await new Promise<number>((resolve, reject) => {
     const body = JSON.stringify({ text: 'go' })
     const req = httpRequest(
-      { host: '127.0.0.1', port, method: 'POST', path: '/api/sessions/C1%40r/reply', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), Host: 'jesses-mac-mini.taild2a5cb.ts.net', ...TAILNET } },
+      { host: '127.0.0.1', port, method: 'POST', path: '/api/sessions/C1%40r/reply', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), Host: 'mac.tail1234.ts.net', ...TAILNET } },
       (res) => {
         res.resume()
         res.on('end', () => resolve(res.statusCode ?? 0))
@@ -2663,16 +2663,16 @@ test('profile: 表示名を置くと一覧・詳細・フィードの profile �
   assert.deepEqual(prev.profile, {}, '何も付けていなければ空')
   assert.deepEqual(await (await get('/api/profile')).json(), { profile: {} })
 
-  let res = await fetch(base + '/api/profile', { method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify({ name: '  Jesse  ' }) })
+  let res = await fetch(base + '/api/profile', { method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify({ name: '  Alex  ' }) })
   assert.equal(res.status, 200)
-  assert.deepEqual(await res.json(), { profile: { name: 'Jesse' } }, '空白は詰める')
+  assert.deepEqual(await res.json(), { profile: { name: 'Alex' } }, '空白は詰める')
 
   const list = (await (await get('/api/sessions?days=30')).json()) as SessionsResponse
-  assert.deepEqual(list.profile, { name: 'Jesse' })
+  assert.deepEqual(list.profile, { name: 'Alex' })
   assert.notEqual(list.rev, prev.rev, '名前を付けただけで rev が変わる（JSONL は変わっていない）')
-  assert.deepEqual(((await (await get('/api/sessions/S1%40repo-a?days=30')).json()) as SessionDetailResponse).profile, { name: 'Jesse' })
-  assert.deepEqual(((await (await get('/api/feed?days=30')).json()) as FeedResponse).profile, { name: 'Jesse' })
-  assert.match(await readFile(join(feedDir, 'profile.json'), 'utf-8'), /"name": "Jesse"/)
+  assert.deepEqual(((await (await get('/api/sessions/S1%40repo-a?days=30')).json()) as SessionDetailResponse).profile, { name: 'Alex' })
+  assert.deepEqual(((await (await get('/api/feed?days=30')).json()) as FeedResponse).profile, { name: 'Alex' })
+  assert.match(await readFile(join(feedDir, 'profile.json'), 'utf-8'), /"name": "Alex"/)
 
   // 検査。長すぎ・文字列でない
   res = await fetch(base + '/api/profile', { method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify({ name: 'x'.repeat(101) }) })

@@ -177,9 +177,9 @@ test('groupSpeaker: ふつうのバブルはそのセッションの名前とア
 test('speakerLabel: 自分は profile があればその名前とアイコン、無ければ「あなた」「私」', () => {
   assert.deepEqual(speakerLabel('me', undefined), { name: 'あなた', mark: '私' })
   assert.deepEqual(speakerLabel('me', undefined, {}), { name: 'あなた', mark: '私' })
-  assert.deepEqual(speakerLabel('me', undefined, { name: 'Jesse', icon: '/api/profile/icon?v=1' }), { name: 'Jesse', mark: '私', icon: '/api/profile/icon?v=1' })
+  assert.deepEqual(speakerLabel('me', undefined, { name: 'Alex', icon: '/api/profile/icon?v=1' }), { name: 'Alex', mark: '私', icon: '/api/profile/icon?v=1' })
   // エージェント側は profile を見ない
-  assert.equal(speakerLabel('claude', undefined, { name: 'Jesse' }).name, 'Claude Code')
+  assert.equal(speakerLabel('claude', undefined, { name: 'Alex' }).name, 'Claude Code')
 })
 
 // ---- #385: セッションが終わった行は、発言ではなく区切り線

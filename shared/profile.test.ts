@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import { mergeProfile, PROFILE_ICON_ID, profileIconUrl } from './profile.ts'
 
 test('mergeProfile は名前だけ見て、セッションの表示名と同じ検査をする', () => {
-  assert.deepEqual(mergeProfile({}, { name: '  Jesse  ' }), { name: 'Jesse', error: '' })
-  assert.deepEqual(mergeProfile({ name: 'Jesse' }, {}), { name: 'Jesse', error: '' }, '省略は据え置き')
-  assert.deepEqual(mergeProfile({ name: 'Jesse' }, { name: '' }), { name: undefined, error: '' }, '空は消す')
-  assert.deepEqual(mergeProfile({ name: 'Jesse' }, { name: null }), { name: undefined, error: '' })
+  assert.deepEqual(mergeProfile({}, { name: '  Alex  ' }), { name: 'Alex', error: '' })
+  assert.deepEqual(mergeProfile({ name: 'Alex' }, {}), { name: 'Alex', error: '' }, '省略は据え置き')
+  assert.deepEqual(mergeProfile({ name: 'Alex' }, { name: '' }), { name: undefined, error: '' }, '空は消す')
+  assert.deepEqual(mergeProfile({ name: 'Alex' }, { name: null }), { name: undefined, error: '' })
   assert.notEqual(mergeProfile({}, { name: 'x'.repeat(101) }).error, '')
   assert.notEqual(mergeProfile({}, { name: 5 }).error, '')
   assert.notEqual(mergeProfile({}, 'x').error, '')

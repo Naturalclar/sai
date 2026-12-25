@@ -49,20 +49,20 @@ const OPENCODE_IDLE = [
   '                                    ▣  Build · Qwen3 8B · 55.7s',
   '',
   '  ┃                                                     /private/tmp/work',
-  '  ┃  Ask anything… "Fix broken tests"                    naturalclar-mac-mini/',
+  '  ┃  Ask anything… "Fix broken tests"                    example-mac-mini/',
   '  ┃',
   '  ┃  Build · Qwen3 8B Ollama                             work:main',
   '  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀',
   '  /private/tmp/work',
 ].join('\n')
 /** placeholder の行を差し替える（打ちかけを入れる / 空にする） */
-const opencodeWith = (line: string) => OPENCODE_IDLE.replace('  ┃  Ask anything… "Fix broken tests"                    naturalclar-mac-mini/', line)
+const opencodeWith = (line: string) => OPENCODE_IDLE.replace('  ┃  Ask anything… "Fix broken tests"                    example-mac-mini/', line)
 
 test('promptState: OpenCode は枠線の上の ┃ の連なりが入力欄。placeholder もターン後の空も idle', () => {
   assert.deepEqual(promptState(OPENCODE_IDLE, 'opencode'), { idle: true, kind: 'idle', reason: '', typed: '' })
   // 1 ターン回した後は placeholder が出ず、箱が空になる（実測）。右側のパスだけが残る
-  assert.equal(promptState(opencodeWith('  ┃                                                    naturalclar-mac-mini/'), 'opencode').idle, true)
-  const typing = promptState(opencodeWith('  ┃  まだ送っていない文                                 naturalclar-mac-mini/'), 'opencode')
+  assert.equal(promptState(opencodeWith('  ┃                                                    example-mac-mini/'), 'opencode').idle, true)
+  const typing = promptState(opencodeWith('  ┃  まだ送っていない文                                 example-mac-mini/'), 'opencode')
   assert.equal(typing.kind, 'typed')
   assert.equal(typing.typed, 'まだ送っていない文', '右側の列（パス）は打ちかけに混ぜない')
   // 複数行の打ちかけも `┃` で並ぶ

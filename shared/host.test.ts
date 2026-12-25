@@ -5,7 +5,7 @@ import { isRemoteHost, shortHost } from './host.ts'
 test('shortHost: 前後の空白とドメイン部分を落とす（record.py の host_name と同じ規則）', () => {
   assert.equal(shortHost('  mac-mini  '), 'mac-mini')
   assert.equal(shortHost('mbp.local'), 'mbp')
-  assert.equal(shortHost('host.taild2a5cb.ts.net'), 'host')
+  assert.equal(shortHost('host.tail1234.ts.net'), 'host')
   assert.equal(shortHost(''), '')
   assert.equal(shortHost('   '), '')
   assert.equal(shortHost('a'.repeat(100)).length, 64, '64 文字で切る')

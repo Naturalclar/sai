@@ -6,6 +6,7 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 
 - `server/` は node:http 直書きで依存ゼロ。
 - `main.ts` は引数処理と bind 先チェックだけ。ルーティングは `createApp(store, distDir)` にあり、テストはこれを直接叩く。
+- **入口は必ず解決する**: `main.ts` は `createApp()` の戻りの結果を待たないので、そこから例外が抜けるとプロセスごと終わる。`createApp()` の `handler` が `route()` を丸ごと try で包み、中の try が受けなかった例外を 500 にする。応答を書き始めたあとなら接続を切る。宛先（`req.url`）は node:http が形を検査せずに渡してくるので、`targetUrl()` で読み、読めなければ 400 にする。
 - **区分を外に出すときの形**（#807）: `createApp()` の中の区分は `server/<部品>/<区分>Routes.ts` の `create…(ctx)` に出す（いまはセッション同士のメッセージの `server/reply/agentRoutes.ts`、ループの `server/reply/loopRoutes.ts`、待ちの `server/reply/waitRoutes.ts`、tailnet から MCP で呼ぶ口の `server/mcp/mcpRoutes.ts`）。`ctx` は `server/appContext.ts` の `AppContext`（`createApp()` が作った店・状態・関数への参照の入れ物）。`createApp()` はこれを 1 つ組んで各区分に渡し、区分が返した関数を別の区分が使うときは足して渡す（待ちは `{ ...ctx, loopRefusal }`。断る線がループと同じ）。
   - 状態（`launching`・`run`・`typed`・`queue` など）の持ち主は `createApp()` のままで、写しを作らない。
   - `create…(ctx)` は関数を作って返すだけ。時計を立てる・ファイルを読むなどは `createApp()` が今までの位置で呼ぶ（初期化の順番を変えない）。起動時にファイルを読む `McpSendLimiter` も `createApp()` が今までの位置で作って渡す。

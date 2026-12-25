@@ -266,6 +266,34 @@ test('main: 開いたままの接続があっても、C-c で終わる（#296）
   }
 })
 
+test('main: URL として読めない宛先が来ても、プロセスは落ちずに 400 を返す', async () => {
+  const feedDir = mkdtempSync(join(tmpdir(), 'sai-main-'))
+  const port = await freePort()
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', MAIN, '--port', String(port), '--feed-dir', feedDir], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, TMPDIR: feedDir },
+  })
+  /** 返らずに切れたら 0（fetch は宛先を直してしまうので node:http で送る） */
+  const statusOf = (path: string) =>
+    new Promise<number>((resolve) => {
+      const req = request({ host: '127.0.0.1', port, path, agent: false }, (res) => {
+        res.resume()
+        res.on('end', () => resolve(res.statusCode ?? 0))
+      })
+      req.on('error', () => resolve(0))
+      req.end()
+    })
+  try {
+    await waitForStart(child)
+    for (const path of ['//', 'http://[']) assert.equal(await statusOf(path), 400, path)
+    assert.equal(await statusOf('/api/health'), 200)
+    assert.equal(child.exitCode, null)
+  } finally {
+    child.kill('SIGKILL')
+    rmSync(feedDir, { recursive: true, force: true })
+  }
+})
+
 test('expandHome', () => {
   assert.equal(expandHome('~'), homedir())
   assert.equal(expandHome('~/a'), join(homedir(), 'a'))

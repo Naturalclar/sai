@@ -162,7 +162,7 @@ grants の例（tailnet の管理画面の Access controls）:
 
 SAI と同じマシンで動くエージェント（Claude Duet を動かす Claude Code など）は、そのままだとループバックか人のログインの端末として届き、ルームに `duet` として入れない。中継の `feed/mcp/sai-mcp-tsnet.ts` は、[tsnet-node](https://github.com/Naturalclar/tsnet-node)（libtailscale をプロセスの中に埋め込む）でエージェント専用の tailnet のノード（例: `agent-duet`、`tag:agent-duet`）を立て、そのノードの身元で Serve の `/mcp` に POST する stdio の MCP サーバ。SAI はいつもの whois でタグ付きの端末と見て、そのタグの grant だけを渡すので、**SAI のサーバの変更は要らない**。
 
-- **stdio だけで話し、外から叩ける口を作らない**（tsnet が中で `127.0.0.1` に開く LocalAPI は、プロセスの中だけにある資格情報が要る）。tailscaled も常駐のデーモンも要らない。起動するのはエージェントの MCP クライアント（Claude Code）
+- **stdio だけで話し、外から叩ける口を作らない**（tsnet が中で `127.0.0.1` に開く LocalAPI は、プロセスの中だけにある資格情報が要る）。tailscaled も常駐のデーモンも要らない。起動するのはエージェントの MCP クライアント（Claude Code）と、下の「毎朝、残りの件数を投稿する」。同じマシンの同じユーザーからは、state dir の中の unix ソケットで**ルームへの新しい投稿 1 件**だけを受ける（読む・既読にする・ほかのツールは受けない）
 - 送る前と、送るたびに、ノードが動いていて `--require-tag` のタグが付いていることを確かめる（人のログインで入ったノードを使わない。途中で入れ直されたノードにも送らない）。ログイン用の URL は出さず、tsnet のログは Tailscale に上げない
 - 鍵は最初の 1 回だけ環境変数 `TS_AUTHKEY` で渡す。中継は鍵を引数・ファイルで受けず、`--state-dir`（`0700`）にノードの状態だけを残す。同じ state dir を 2 つのプロセスで使わない（state dir の中の unix ソケット `relay.lock` で断る。ソケットのパスの上限があるので、state dir は短い場所にする）。SIGTERM などで止められてもノードを閉じる
 - **分けられるのは tailnet のノードまで**: このマシンの同じユーザーのプロセスは、この中継と state dir を使って `duet` として書ける（`room.json` に直接触れるのと同じ範囲）。渡るのはそのタグの grant（ルームの 4 つ）だけ
@@ -241,6 +241,73 @@ SAI と同じマシンで動くエージェント（Claude Duet を動かす Cla
 - 動くのは、そのセッションが起動していて、ほかのターンが回っていないときだけ。止まっていた間の分は、あとからまとめて動かない。`remote-control` は、Mac が起きたままネットワークが 10 分ほど切れると終わる。返事が来なくなったら tmux で動いているかを見る。立て直したら手順 4 で予定が残っているかを見る（`remote-control` を立て直して戻るかは Claude Code の文書に無い）
 - 始まる時刻は間隔の半分まで（最大 30 分）遅れる
 - 1 回ごとに Claude の 1 ターン分の使用量がかかる（新着が無くても）
+
+### 毎朝、残りの件数を投稿する
+
+`feed/mcp/duet/linear-count.ts` は、**自分に割り当てられた、終わっていない Linear の issue の件数**と決まったリンクを、毎日 9:00（そのマシンの時刻）に `duet` としてルームに投稿する。launchd が 1 回ずつ動かし、duet のセッションには何も足さない。投稿は日付の付いた新しいスレッドで、こう出る:
+
+```
+残りタスクは 12 件です。
+
+https://…（config.json の link）
+
+返信不要
+```
+
+- **Linear の鍵も、新しい端末も要らない**。件数は、duet と同じログインで `claude -p` を 1 回動かし、claude.ai のコネクタの Linear の一覧を呼ばせて取る。使えるのはその一覧だけで、ルームのツールもほかのコネクタも起こさない。数えるのはスクリプトで、モデルの返事の文は使わない。モデルに渡るのは issue の id と状態の種類だけ（題名も本文も取らない）
+- 数えるのは、状態が完了・キャンセル・重複でない issue（アーカイブは入らない。親子は別々に 1 件ずつ）
+- **読めない日は「今日は残りタスクの件数を読めませんでした。」と書く**（2 回やり直してから）。前の件数は残していないので、古い数は出ない。理由は `~/.sai-linear-count/log`
+- 投稿は、duet のセッションが中継を動かしていればそのノードから、いなければ同じノードを 1 回だけ起こして送る（ACL はそのまま）。届かなければ 1・5・10 分あけてやり直す。同じ日の分は 1 件だけで、もう一度動かしても重ならない
+- Mac が寝ていたら起きたときに動く。電源が切れていた・ログインしていなかった日は飛ばす
+- 1 日に Claude の短い 1 回分の使用量がかかる
+
+入れ方（手順 4 を済ませたマシンで。duet の claude.ai のアカウントに Linear のコネクタが繋がっていること。**このリポジトリの main の直下で打つ**。登録にこの場所が入るので、消す worktree では打たない）:
+
+1. 新しくして、duet の `claude remote-control` を立て直す（動いている古い中継は投稿を受けない。立て直し方は上の「duet にルームを見回らせる」の 2）
+
+   ```
+   git pull origin main && pnpm install
+   ```
+
+2. 設定を書く（`target` は手順 4 で中継に渡した URL と同じ）
+
+   ```
+   mkdir -p -m 700 ~/.sai-linear-count
+   printf '%s\n' '{ "target": "https://<SAI のマシン>.<tailnet>.ts.net/mcp", "link": "https://<投稿に添えるページ>" }' > ~/.sai-linear-count/config.json
+   ```
+
+   手順 3・4 で既定と違う名前を使ったなら `hostname`・`tag`・`state_dir`・`claude_config_dir` も書く。`model`（既定 `haiku`）も変えられる
+
+3. 投稿せずに文だけ見る。件数が Linear の画面と合っていればよい（読めなければ理由が出る。先へ進まない）
+
+   ```
+   node feed/mcp/duet/linear-count.ts dry-run
+   ```
+
+4. launchd に登録し、動いているかを見る（`state = not running` と `Hour`・`Minute` が出れば、次の 9:00 を待っている）
+
+   ```
+   mkdir -p ~/Library/LaunchAgents
+   node feed/mcp/duet/linear-count.ts plist > ~/Library/LaunchAgents/dev.sai.linear-count.plist
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.sai.linear-count.plist
+   launchctl print gui/$(id -u)/dev.sai.linear-count | grep -E 'state =|"Hour"|"Minute"'
+   ```
+
+5. 最初の 1 件を、launchd から本当に投稿する。1 分ほどでログに「投稿しました（12 件）」のように**件数まで**出る。Ctrl+C で抜ける（「件数は読めず」なら、launchd からはログインを読めていない。どちらでも、その日の分はこれで済んだことになる）
+
+   ```
+   launchctl kickstart gui/$(id -u)/dev.sai.linear-count
+   tail -F ~/.sai-linear-count/log
+   ```
+
+止めるとき:
+
+```
+launchctl bootout gui/$(id -u)/dev.sai.linear-count
+rm ~/Library/LaunchAgents/dev.sai.linear-count.plist
+```
+
+`node` か `claude` の場所が変わったら、止めてから 4 をやり直す（登録には、打ったときの `PATH` が入る）。時刻を変えるときは plist の `Hour`・`Minute` を直して登録し直す。
 
 ### 送るときの決まり
 

@@ -288,7 +288,7 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 
 ### 同じマシンのエージェント用の中継（`feed/mcp/sai-mcp-tsnet.ts`）
 
-- tsnet-node の `TsnetServer`（`hostname` / `dir` / `advertiseTags` / 初回だけ `authKey` = `TS_AUTHKEY`）でノードを立て、`runRelay()` が `up()`（`--up-timeout` 秒で諦める）→ `status()` を `tagProblem()`（`BackendState` が `Running` で `Self.Tags` に `--require-tag`）で確かめてから stdin を読む。送るのは `createBridge()`（`sai-mcp.mjs` と同じ）に `guardedFetch()` で包んだ `ts.fetch` を渡したもの。**送るたびに `status()` を確かめ直し**、外れていればその要求はエラーで返す（remote-control の子として何日も動くので、途中で人のログインで入れ直されたノードに送らない）
+- tsnet-node の `TsnetServer`（`hostname` / `dir` / `advertiseTags` / 初回だけ `authKey` = `TS_AUTHKEY`）でノードを立て、`runRelay()` が `up()`（`--up-timeout` 秒で諦める）→ `status()` を `tagProblem()`（`BackendState` が `Running` で `Self.Tags` に `--require-tag`）で確かめてから stdin を読む。送るのは `createBridge()`（`sai-mcp.mjs` と同じ）に `guardedFetch()` で包んだ `ts.fetch` を渡したもの。**送るたびに `status()` を確かめ直し**、外れていればその要求はエラーで返す（エージェントの子として何日も動くので、途中で人のログインで入れ直されたノードに送らない）
 - `tsnet-node` は `main()` の中で動的に読む（テストはこのファイルを読んでも libtailscale を読まない）。`disableLogUpload()` でログを Tailscale に上げず、`logger` の `user` の行だけを `userLogLine()` を通して stderr に出す（ログイン用の URL は出さない）。stdout は MCP の配線
 - `--state-dir` は `0700` にし、`acquireLock()` が state dir の中の unix ソケット `relay.lock` を listen して 1 プロセスに限る（listen は 1 つしか成功しないので、同時に起動しても片方だけ。落ちて残ったソケットは繋がらないので取り直す。消すのは確かめる前後で同じ inode のときだけ）。`stopOnSignal()` が SIGTERM / SIGINT / SIGHUP でノードを閉じ（5 秒で諦める）、ロックを外して終わる
 - **The lock socket also accepts one post per connection** (`handover()`). `parseHandover()` reads a single `{"post":{title,text,client_id}}` line and keeps only those three strings. They are sent as a `sai_room_post` `tools/call` through `guardedFetch()`, and SAI's response goes back as one line. A post that arrives before the node is up waits for `onReady` from `runRelay()`. A connection that closes without writing (the `lockHeld()` check) is ignored. Raw JSON-RPC is not accepted, so that reading the room is not opened up locally (the state dir is `0700`, so only the same user can connect). If another relay holds the lock at startup, `acquireLockSoon()` waits up to 20 seconds: a one-off relay started by `sai-room-post.ts` normally ends within seconds, so an agent that overlaps with it is not turned away. It still is if joining the tailnet takes longer than that
@@ -296,8 +296,6 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 - `--up-timeout` は 1〜86400 の整数の秒（`AbortSignal.timeout` は整数のミリ秒で、約 24.8 日を超えると 1ms に丸められるため）
 - 外から叩ける口は作らないが、`status()` は tsnet-node の `localAPI()` 経由で tsnet の Loopback（`127.0.0.1` の空いたポートに LocalAPI と SOCKS5。プロセスの中だけにある資格情報が要る）を開く
 - `koffi`（tsnet-node の FFI）の install のスクリプトは `pnpm-workspace.yaml` の `allowBuilds` で通す
-- 雛形は `feed/mcp/duet/`（`settings.json` = Claude Code の `CLAUDE_CONFIG_DIR` に置く設定でルームの 4 つと `CronList` だけ許可し、`CronCreate`・`CronDelete` は毎回人に聞き（ルームの投稿に釣られて作った予定は、あとで直接の頼みに見えるため）、claude.ai のコネクタ・プラグイン・`claude-code-remote`・`claude-artifacts` と、外へ届く・仕事を始める組み込みの道具を外す、`room-CLAUDE.md` = 作業フォルダの `CLAUDE.md` にする文。リポジトリの中では `CLAUDE.md` の名前にしない）
-- **見回り**（決めた間隔で duet が自分で未読を読む）は、そのセッションの `CronCreate` が「見回り」の 1 語を流すだけで、手順・返事をする線・「余程のもの」・返事を続けすぎない決まりは `room-CLAUDE.md` に置く（予定の文に決まりを入れると、直しても組み直すまで古いまま動くため）。同じ投稿に 2 回返さないよう、`client_id` を返す相手の投稿の id から作らせる（`RoomStore.post()` が重なりを断る）。`Skill` と `ScheduleWakeup` は断ったままなので `/loop` は使わない
 
 ### テスト
 

@@ -40,14 +40,14 @@ When something can't go on until a person decides, write it **as a list under a 
 
 The issue headings, `決めること N` and `おすすめ` are matched as they are, so write them in Japanese exactly as below and the text around them in English.
 
-- **Issue body**: a **numbered** list (`1.` `2.` …) under `## 決めること` (to decide). If you recommend something, put `(おすすめ: …)` in that item
+- **Issue body**: a **numbered** list (`1.` `2.` …) under `## 決めること` (to decide). If you recommend something, put `(おすすめ: …)` in that item, in one short sentence
 - **Once decided, comment on that issue** with `## 決めたこと（YYYY-MM-DD）` (decided), and **name the number that was decided** by starting the item with `決めること 2: …`. Writing `（決めること 2）` in the heading or at the end of the item also works. Without the number, or with the number only in the middle of a sentence, the item isn't read as decided and stays on the list
   - Don't put anything on hold among the decided items. List what is still open under `### まだ決めていないこと` (not decided yet) in the same comment, with its number (`決めること 3`) if it comes from the issue body, or as it is if it is new
   - Don't refer to another issue's `決めること` in the heading
   - Don't use words such as 未決, 未定, 保留 or まだ決めていない above `### まだ決めていないこと`: one of them makes the tool ignore every decision in that comment. It doesn't know the English equivalents, so an item that says "on hold" after its number is read as decided
 - **PR body**: list what you want a person to decide under `## For the owner to decide` (write "None" if there is nothing). The older heading `## 人が決めること` is still read. List values you chose provisionally under a separate heading
 - **When an issue is closed with something still undecided**, list it in the closing comment under `### 決めないまま閉じること` (closed without deciding), or write "None" there. For a closed issue only this heading and `### まだ決めていないこと` are read
-- Make the first line of each item enough to tell what has to be decided (the list shows only that line and one sentence of the recommendation)
+- Make the first line of each item enough to tell what has to be decided (the list shows only that line and the recommendation, cut at 100 and 80 characters)
 - The section "Leave names out" below applies here too: no session names, real worktree names or names of other repositories
 - To see what is still undecided, use `pnpm -s decisions` instead of reading the issues one by one
 
@@ -61,7 +61,7 @@ The one-line digest in the SAI list is made only from the text of your report. I
 
 ## Wait for the person to say "merge" (#581)
 
-- **Open the PR, then stop without merging.** You may go on without waiting only when the person's request says to go as far as merging (「マージまで」)
+- **Open the PR, then stop without merging.** You may go on without waiting only when 「マージまで」 (go as far as merging) is written in the person's request
 - Even then, don't skip the steps in `/merge` (a review by another pair of eyes, the fixes, another review of the fixes, a comment on the PR; at most 2 re-reviews, and if something is still open at that limit, stop and hand it back to the person, #802). **Hold any PR that touches permissions, sending, or anything that reaches outside** (hold it if `bash scripts/merge-scope.sh <number>` prints `scope=hold`; if in doubt, hold it). `.claude/skills/merge/SKILL.md` is the authoritative list of conditions
 
 ## Leave names out

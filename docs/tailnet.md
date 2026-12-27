@@ -163,6 +163,7 @@ grants の例（tailnet の管理画面の Access controls）:
 SAI と同じマシンで動くエージェント（Claude Duet を動かす Claude Code など）は、そのままだとループバックか人のログインの端末として届き、ルームに `duet` として入れない。中継の `feed/mcp/sai-mcp-tsnet.ts` は、[tsnet-node](https://github.com/Naturalclar/tsnet-node)（libtailscale をプロセスの中に埋め込む）でエージェント専用の tailnet のノード（例: `agent-duet`、`tag:agent-duet`）を立て、そのノードの身元で Serve の `/mcp` に POST する stdio の MCP サーバ。SAI はいつもの whois でタグ付きの端末と見て、そのタグの grant だけを渡すので、**SAI のサーバの変更は要らない**。
 
 - **stdio だけで話し、外から叩ける口を作らない**（tsnet が中で `127.0.0.1` に開く LocalAPI は、プロセスの中だけにある資格情報が要る）。tailscaled も常駐のデーモンも要らない。起動するのはエージェントの MCP クライアント（Claude Code）
+- The relay is also started by "Post to the room from a local script" below. The same user on the same machine can hand it **one new room post** over a unix socket in the state dir (no reading, acking or other tools)
 - 送る前と、送るたびに、ノードが動いていて `--require-tag` のタグが付いていることを確かめる（人のログインで入ったノードを使わない。途中で入れ直されたノードにも送らない）。ログイン用の URL は出さず、tsnet のログは Tailscale に上げない
 - 鍵は最初の 1 回だけ環境変数 `TS_AUTHKEY` で渡す。中継は鍵を引数・ファイルで受けず、`--state-dir`（`0700`）にノードの状態だけを残す。同じ state dir を 2 つのプロセスで使わない（state dir の中の unix ソケット `relay.lock` で断る。ソケットのパスの上限があるので、state dir は短い場所にする）。SIGTERM などで止められてもノードを閉じる
 - **分けられるのは tailnet のノードまで**: このマシンの同じユーザーのプロセスは、この中継と state dir を使って `duet` として書ける（`room.json` に直接触れるのと同じ範囲）。渡るのはそのタグの grant（ルームの 4 つ）だけ
@@ -241,6 +242,22 @@ SAI と同じマシンで動くエージェント（Claude Duet を動かす Cla
 - 動くのは、そのセッションが起動していて、ほかのターンが回っていないときだけ。止まっていた間の分は、あとからまとめて動かない。`remote-control` は、Mac が起きたままネットワークが 10 分ほど切れると終わる。返事が来なくなったら tmux で動いているかを見る。立て直したら手順 4 で予定が残っているかを見る（`remote-control` を立て直して戻るかは Claude Code の文書に無い）
 - 始まる時刻は間隔の半分まで（最大 30 分）遅れる
 - 1 回ごとに Claude の 1 ターン分の使用量がかかる（新着が無くても）
+
+### Post to the room from a local script
+
+Use `feed/mcp/sai-room-post.ts` to post without an agent session, for example a scheduled report. It takes the same arguments as the relay in steps 3 and 4, and one post on stdin:
+
+```
+echo '{"title":"Morning report 2026-01-05","text":"…","client_id":"morning-report:2026-01-05"}' |
+  node feed/mcp/sai-room-post.ts --hostname agent-duet --require-tag tag:agent-duet \
+    --state-dir ~/.sai-duet-tsnet https://<SAI machine>.<tailnet>.ts.net/mcp
+```
+
+- It uses the node from step 3, so there is no new device or key and the ACL stays the same. If an agent is running the relay on that node, the post is handed to it. Otherwise the relay is started once and closed afterwards
+- It only writes one new thread. It can't read the room, ack or reply
+- It prints `posted`, or `already` when a post with the same `client_id` exists (nothing is written, even if the text differs). On failure it writes the reason to stderr and exits with 1. Build the `client_id` from a job name and a date, as above, and retrying never posts twice. It can hold letters, digits and `._:-`, up to 128 characters, and must not clash with the agent's other posts
+- **What to write, when, and where it comes from belong to the calling script.** SAI knows nothing about other services
+- A relay that was already running before this feature arrived does not accept posts. Restart its agent after `git pull`
 
 ### 送るときの決まり
 

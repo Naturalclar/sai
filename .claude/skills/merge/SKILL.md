@@ -128,7 +128,7 @@ gh run rerun --repo "$repo" "$run" --failed
 `/code-review` 以外（サブエージェント・別プロセス）に頼むときは、この文から始める。その場で書くと下の決まりが抜ける:
 
 ```
-PR #<番号>（<owner/repo>）の差分を読み、壊れる所だけを挙げてください（file:line / 何が起きるか / どの入力で）。確度の高いものだけを重い順に、日本語で。無ければ「指摘なし」。
+PR #<番号>（<owner/repo>）の差分を読み、壊れる所だけを挙げてください（file:line / 何が起きるか / どの入力で）。確度の高いものだけを重い順に、英語で（PR のコメントに写すため）。無ければ "No findings"。
 - 差分は `gh pr diff <番号> --repo <owner/repo>`、ブランチは <作業ディレクトリ>。人が決めたことは issue #<番号> の「決めたこと」のコメント（読むだけの gh は可）
 - 読むだけ。ファイルを変えない・コミットしない・push しない・PR や issue に書かない
 - 候補のコマンドや入力を、本物のシェル・tmux・エージェントの CLI で実行しない。確かめるときは判定の関数（スクリプトなら <stdin などの読むだけの形>）に文字列で渡すだけ
@@ -182,22 +182,22 @@ gh pr diff "$pr" --repo "$repo" | awk '/^diff --git a\/CLAUDE\.md /{p=1} /^diff 
 
 ## 4. 結果を PR のコメントに残す
 
-**指摘が 0 件でも必ず 1 行残す。** 残さないと「レビューしたが何も無かった」と「レビューしていない」が後から区別できない。**日付は打たずに `date` から取る**（手で書くと古い日付のまま残る）。
+**指摘が 0 件でも必ず 1 行残す。** 残さないと「レビューしたが何も無かった」と「レビューしていない」が後から区別できない。**日付は打たずに `date` から取る**（手で書くと古い日付のまま残る）。**コメントは英語で書く**（`AGENTS.md` の "Language"）。
 
 ```sh
-gh pr comment "$pr" --repo "$repo" --body "レビュー: 指摘なし（claude-opus-5 / medium、$(date +%F)）"
+gh pr comment "$pr" --repo "$repo" --body "Review: no findings (claude-opus-5 / medium, $(date +%F))"
 ```
 
-指摘があったときは、1 件ごとに **`file:line` / 何が壊れるか / どうしたか** を書く。再レビューのコメントは見出しに何回目かを書く（「再レビュー 1 回目」）:
+指摘があったときは、1 件ごとに **`file:line` / 何が壊れるか / どうしたか** を書く。再レビューのコメントは見出しに何回目かを書く（"Re-review 1"）:
 
 ```sh
 gh pr comment "$pr" --repo "$repo" --body-file - <<EOF
-## レビュー（claude-opus-5 / medium、$(date +%F)）
+## Review (claude-opus-5 / medium, $(date +%F))
 
-7 件の指摘、6 件を直して 1 件を見送り。
+7 findings: 6 fixed, 1 not taken.
 
-- \`server/app.ts:461\` — 同じ cwd に会話が 2 本あると別のペインに打ち込む → **直した**（$(git rev-parse --short HEAD)）
-- \`web/src/usageLabel.ts:26\` — \`1 分 60 秒\` になる → **見送り**: この PR の範囲外。#436 に分けた
+- \`server/app.ts:461\` — with two conversations in the same cwd, it types into the wrong pane → **fixed** ($(git rev-parse --short HEAD))
+- \`web/src/usageLabel.ts:26\` — shows \`1 分 60 秒\` (1 min 60 s) → **not taken**: out of scope for this PR, split into #436
 EOF
 ```
 
@@ -216,7 +216,7 @@ gh api -X PUT "repos/$repo/pulls/$pr/merge" -f merge_method=squash -f sha="$sha"
 
 ## 6. 後始末
 
-**issue を閉じる PR で、その issue に未決が残るなら**、閉じるコメント（レビューの記録のコメントでよい）に `### 決めないまま閉じること` として並べる。PR の本文に `## 人が決めること` があれば、マージの前に人が答えたかを見る（書き方は `AGENTS.md` の「決めることの書き方」。#762）。
+**issue を閉じる PR で、その issue に未決が残るなら**、閉じるコメント（レビューの記録のコメントでよい）に `### 決めないまま閉じること` として並べる。PR の本文に `## For the owner to decide`（前の書き方では `## 人が決めること`）があれば、マージの前に人が答えたかを見る（書き方は `AGENTS.md` の "Writing down decisions"。#762）。
 
 **マージできたことを確かめてからブランチを消す**（失敗したまま消すと PR が閉じて reopen できない）。
 

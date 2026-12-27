@@ -1,11 +1,11 @@
 // 人の判断待ち（「決めること」）を、issue と PR の文から拾う（#762）。**見出しと箇条書きを読むだけの純粋関数**で、
 // LLM は呼ばない・`gh` も叩かない（引くのは `server/git/issues.ts`、並べるのは `decisions.ts`）。
 //
-// 読む見出し（書き方の決まりは AGENTS.md の「決めることの書き方」）:
+// 読む見出し（書き方の決まりは AGENTS.md の "Writing down decisions"）:
 //   issue の本文        `## 決めること`（番号つき）
 //   issue のコメント    `## 決めたこと（日付）`（どの番号を決めたかを「決めること 2」の形で書く）と、その中の `### まだ決めていないこと`
 //   閉じるコメント      `### 決めないまま閉じること`
-//   PR の本文           `## 人が決めること`
+//   PR の本文           `## For the owner to decide`（前の `## 人が決めること` も読む）
 //
 // **出しすぎる側に倒す**: 番号で突き合わせられない「決めたこと」では、本文の項目を決まったと見なさない。
 import { localDate } from '../../shared/entity.ts'
@@ -309,7 +309,8 @@ const isAsk = starts('決めること')
 const isDecided = starts('決めたこと')
 const isRemaining = starts('まだ決めていないこと')
 const isClosing = starts('決めないまま閉じること')
-const isPrAsk = starts('人が決めること')
+/** The Japanese heading stays readable for PRs written before the repository switched to English */
+const isPrAsk = (title: string): boolean => /^(?:人が決めること|for the owner to decide\b)/i.test(plain(title))
 
 /**
  * 1 件の issue / PR から、まだ決まっていない項目を拾う。
@@ -321,7 +322,7 @@ const isPrAsk = starts('人が決めること')
  * - **閉じた issue**: 「決めないまま閉じること」があればそれだけ。無ければ、いちばん新しい「まだ決めていないこと」
  *   （番号を名指しされた本文の項目も）。それ以外の本文の「決めること」は出さない（閉じた issue の大半は、PR の仮置きのまま
  *   決まったものとして閉じている）
- * - **PR**: 本文の「人が決めること」を全部（PR には決めたことを書く場所が無いので、open な間は出す）
+ * - **PR**: 本文の "For the owner to decide"（前の「人が決めること」も）を全部（PR には決めたことを書く場所が無いので、open な間は出す）
  */
 export function pendingOf(src: DecisionSource): Pending[] {
   const base = { kind: src.kind, number: src.number, title: src.title, state: src.state }

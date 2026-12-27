@@ -1,58 +1,72 @@
 # AGENTS.md
 
-このリポジトリで動くエージェント（Codex / OpenCode など）向けの入口。決まりと部品の地図は [`CLAUDE.md`](CLAUDE.md)、詳細は `docs/` にある（ここには写さない）。コメント・コミットメッセージ・UI 文言は日本語で書く。
+The entry point for agents that work in this repository (Codex, OpenCode and others). The rules and the map of the parts are in [`CLAUDE.md`](CLAUDE.md), and the details are in `docs/`; they are not repeated here.
 
-## SAI に画像を出す（#704）
+## Language
 
-- **返答の本文に `![名前](パス)` と書く。** 「貼りました」と書くだけ・`view_image` で開くだけでは、人が見ている SAI の画面に出ないことがある
-- 置き場は **`.screenshots/`**（リポジトリの直下。`.gitignore` 済みなのでコミットされない）
-- **`/tmp` と `web/dist/` は使わない。** SAI が配るのは作業ディレクトリの中の PNG / JPEG / GIF / WebP だけで、`web/dist/` は `pnpm build` で作り直されて消える
+**Write what goes into this repository in English**: code comments, test names, log and error messages, UI text, docs, commit messages, and the titles, bodies and comments of issues and PRs.
 
-## 大きな出力を文脈に入れない（#688）
+- **Most of the repository is still in Japanese. Translate only what you are changing.** When you rewrite a comment, a paragraph or a list item, write it in English and leave the rest alone, so that a PR doesn't fill up with translation. A small fix inside a longer Japanese passage can stay in Japanese. Translating existing text is a PR of its own
+- **UI text**: write new and changed text in English. If only a few other strings share its menu or dialog, translate them too, so that it doesn't end up mixed
+- **Don't translate Japanese that something matches on** as a side effect of another change: strings that code compares or parses, text already saved in `~/.agent-feed`, and the headings and phrases quoted in Japanese below. Change those together with everything that reads them
+- **This rule is not about talking to people.** Reply in the language the person uses. The text that SAI asks a model to write for the person (the one-line digest, the suggested next message, the PR brief) stays in the language its prompt asks for
 
-一度入った出力は、そのセッションの残りの呼び出し全部で送り直される。
+## Showing an image in SAI (#704)
 
-- **コミット前の一式は `bash scripts/suite.sh`**（`--build` で build も）。通れば 1 行ずつ、落ちたら落ちたテストだけが出て、全文は `log=` の下に残る。素の `pnpm test` は回さない。落ちたテストは `node --test --test-name-pattern="…" <ファイル>` で 1 つだけ回す
-- **issue・PR をまとめて読むときは、一覧に本文を付けない**（`gh issue list` / `gh pr list` の `--json` に `body` を入れない）。本文を読むのは、読むと決めた 1 件だけ（`gh issue view <番号>`）
-- 手元のサーバの `/api/sessions` や `/api/feed` を素の `curl` で叩かない（数万字が返る）。要る項目だけに絞るか、`pnpm feed` を使う
-- 長いファイルは頭から読まず、探してから要る範囲だけを読む
+- **Write `![name](path)` in the body of your reply.** Saying that you attached it, or only opening it with `view_image`, may not show it on the SAI screen the person is looking at
+- Put the file in **`.screenshots/`** (at the root of the repository; it is in `.gitignore`, so it won't be committed)
+- **Don't use `/tmp` or `web/dist/`.** SAI only serves PNG, JPEG, GIF and WebP files inside the working directory, and `pnpm build` recreates `web/dist/` and deletes what was there
 
-## ほかのセッションに頼むとき（#761）
+## Keep large output out of the context (#688)
 
-送った相手は、それまでの会話を読み直してから仕事を始める。費用の大半はこの読み直しなので、誰に・いつ送るかで決まる。
+Once output is in the context, every later call in that session sends it again.
 
-- **空いている中で、読み直す量が小さく、最後のターンから間のあいていないセッションを選ぶ**（`sai_sessions` の各行に出る）
-- **前と別の issue を渡すなら、要約か新しいセッションを挟む。** 1 行目を `#N に着手してください。` だけにする（説明は 2 行目から。前の作業の細部を捨てる要約になる）。着手の形でない本文に `sai_send` の `compact: true` を付けたときの要約は、直近の作業の中身を残す
-- **同じ相手への頼みごとは、まとめて 1 回で送る**（送るたびに相手は文脈を読み直す）
+- **Run the pre-commit checks with `bash scripts/suite.sh`** (`--build` also builds). Each step that passes prints one line, a failure prints only the tests that failed, and the full output stays under `log=`. Don't run plain `pnpm test`. Rerun a single failed test with `node --test --test-name-pattern="…" <file>`
+- **When you go through several issues or PRs, list them without their bodies** (leave `body` out of `--json` for `gh issue list` and `gh pr list`). Read the body only of the one you decided to read (`gh issue view <number>`)
+- Don't call `/api/sessions` or `/api/feed` on the local server with plain `curl` (each returns tens of thousands of characters). Select the fields you need, or use `pnpm feed`
+- Don't read a long file from the top. Search first, then read only the range you need
 
-## 決めることの書き方（#762）
+## Asking another session (#761)
 
-人が決めないと進まないことは、**決まった見出しの下に箇条書きで**書く。`pnpm decisions` がこの見出しだけを読んで、まだ決まっていないものを 1 つの一覧にする（見出しが違うと拾われず、箇条書きでなければ最初の 1 行しか出ない）。
+The session you write to rereads its conversation before it starts working. That rereading is most of the cost, so what matters is whom you ask and when.
 
-- **issue の本文**: `## 決めること` に**番号つき**で書く（`1.` `2.` …）。おすすめがあれば、その項目の中に「おすすめは…」と書く
-- **決まったら、その issue のコメントに** `## 決めたこと（YYYY-MM-DD）` と書き、**どの番号を決めたか**を、項目の頭に「決めること 2: …」と書いて名指しする（見出しに `（決めること 2）` と書く・項目の終わりに `（決めること 2）` と添える、でもよい。番号を書かない・文の途中で触れるだけでは、決まったと読まれずに一覧に残る。保留にしたものは「決めたこと」の項目にせず、下の「まだ決めていないこと」に書く。見出しでは、ほかの issue の「決めること」を指さない。「決めたこと」の文（`### まだ決めていないこと` の小見出しより上）に「未決」「未定」「保留」「まだ決めていない」などと書くと、そのコメントの決定は 1 つも読まれない）。まだ残っているものは、その中の `### まだ決めていないこと` に並べる（本文の項目なら「決めること 3」と番号を添える。新しく出てきたものはそのまま書く）
-- **PR の本文**: 人に決めてほしいことは `## 人が決めること` に並べる（無ければ「なし」）。仮に置いた値は「変えるならここ」
-- **issue を閉じるときに未決が残るなら**、閉じるコメントに `### 決めないまま閉じること` として並べる（残らないなら「なし」と書く。閉じた issue は、この見出しと `### まだ決めていないこと` だけが拾われる）
-- 項目の 1 行目は、それだけ読んで何を決めるのかが分かる文にする（一覧に出るのは 1 行目と、おすすめの 1 文だけ）
-- ここにも、セッションの呼び名・実際の worktree 名・ほかのリポジトリの名前は書かない（下の「名前を書かない」）
-- いま何が未決かを知りたいときは、issue を 1 つずつ読まずに `pnpm -s decisions` を使う
+- **Among the idle sessions, choose one that has little to reread and whose last turn was recent** (each row of `sai_sessions` shows both)
+- **When you hand over a different issue from the last one, have the session compact first, or use a new session.** Make the first line exactly `#N に着手してください。` (SAI matches this Japanese phrase) and start the explanation on the second line; that compaction drops the details of the previous work. If the text doesn't start that way and you pass `compact: true` to `sai_send`, the compaction keeps the content of the recent work
+- **Put everything you want from the same session into one message** (it rereads its context for every message)
 
-## 済んだことを報告するとき（#782）
+## Writing down decisions (#762)
 
-SAI の一覧に出る一言は、報告の本文に書いてあることだけから作られる。番号・SHA・CI の話だけだと「マージした」「PR を出した」で止まり、読んだ人は何が変わったのか分からない。
+When something can't go on until a person decides, write it **as a list under a fixed heading**. `pnpm decisions` reads only these headings and lists what is still undecided. A different heading isn't picked up, and without a list only the first line is shown.
 
-- **済んだことを報告するときは、使う人から見て何が変わったかを 1 行目に書く**（できるようになったこと・直ったこと・出なくなったこと）。番号・SHA・CI・後始末はそのあと
-- **まだ入っていないものを、済んだことにしない。** PR を出しただけなら「入ると〜になる」と書く
-- 使う人から見て変わらない作業（内部の整理・テスト・文書だけ）は、そう書く。変わったことを作らない
+The issue headings, `決めること N` and `おすすめ` are matched as they are, so write them in Japanese exactly as below and the text around them in English.
 
-## マージは人の「マージして」を待つ（#581）
+- **Issue body**: a **numbered** list (`1.` `2.` …) under `## 決めること` (to decide). If you recommend something, put `(おすすめ: …)` in that item
+- **Once decided, comment on that issue** with `## 決めたこと（YYYY-MM-DD）` (decided), and **name the number that was decided** by starting the item with `決めること 2: …`. Writing `（決めること 2）` in the heading or at the end of the item also works. Without the number, or with the number only in the middle of a sentence, the item isn't read as decided and stays on the list
+  - Don't put anything on hold among the decided items. List what is still open under `### まだ決めていないこと` (not decided yet) in the same comment, with its number (`決めること 3`) if it comes from the issue body, or as it is if it is new
+  - Don't refer to another issue's `決めること` in the heading
+  - Don't use words such as 未決, 未定, 保留 or まだ決めていない above `### まだ決めていないこと`: one of them makes the tool ignore every decision in that comment. It doesn't know the English equivalents, so an item that says "on hold" after its number is read as decided
+- **PR body**: list what you want a person to decide under `## For the owner to decide` (write "None" if there is nothing). The older heading `## 人が決めること` is still read. List values you chose provisionally under a separate heading
+- **When an issue is closed with something still undecided**, list it in the closing comment under `### 決めないまま閉じること` (closed without deciding), or write "None" there. For a closed issue only this heading and `### まだ決めていないこと` are read
+- Make the first line of each item enough to tell what has to be decided (the list shows only that line and one sentence of the recommendation)
+- The section "Leave names out" below applies here too: no session names, real worktree names or names of other repositories
+- To see what is still undecided, use `pnpm -s decisions` instead of reading the issues one by one
 
-- **PR を出したら、マージせずに止まる。** 待たずに進めてよいのは、人の依頼に「マージまで」と書かれているときだけ
-- そのときも `/merge` の手順（別の目のレビュー → 直す → 読ませ直す → PR にコメント）は飛ばさず（読ませ直すのは 2 回まで。上限で残れば止まって人に返す。#802）、**許可・送信・外に出る口に触る PR は待つ**（`bash scripts/merge-scope.sh <番号>` が `scope=hold` なら待つ。迷ったら待つ）。条件の正本は `.claude/skills/merge/SKILL.md`
+## Reporting finished work (#782)
 
-## 名前を書かない
+The one-line digest in the SAI list is made only from the text of your report. If the report has only numbers, SHAs and CI results, the digest stops at "merged" or "opened a PR", and the reader can't tell what changed.
 
-- **セッションの呼び名（SAI の表示名）は、コミットするファイル・コミットメッセージ・issue・PR に書かない。** 「セッション A」「セッション B」のように書く。テストの作り物の名前も同じ
-- **実際の worktree 名も書かない。** `dev-worktree-a` のように書く（呼び名から付けた名前が多い）
-- **ほかのリポジトリの名前も書かない。** 「リポジトリ A」のように書く（識別子やパスの中では `repo-a`）。このリポジトリ自身の名前はそのままでよい
-- 実際の返答や入力を例として写すときは、ホームのパス・メールアドレス・仕事の課題の番号も入れない（中身を書き直す）
+- **Start a report of finished work with what changed for the person who uses it** (what they can do now, what was fixed, what no longer appears). Numbers, SHAs, CI and cleanup come after that
+- **Don't report something as done before it is in.** If you have only opened a PR, say what will change once it is merged
+- If nothing changes for the user (internal cleanup, tests, docs only), say so. Don't make up a change
+
+## Wait for the person to say "merge" (#581)
+
+- **Open the PR, then stop without merging.** You may go on without waiting only when the person's request says to go as far as merging (「マージまで」)
+- Even then, don't skip the steps in `/merge` (a review by another pair of eyes, the fixes, another review of the fixes, a comment on the PR; at most 2 re-reviews, and if something is still open at that limit, stop and hand it back to the person, #802). **Hold any PR that touches permissions, sending, or anything that reaches outside** (hold it if `bash scripts/merge-scope.sh <number>` prints `scope=hold`; if in doubt, hold it). `.claude/skills/merge/SKILL.md` is the authoritative list of conditions
+
+## Leave names out
+
+- **Don't write a session's name (its display name in SAI) in committed files, commit messages, issues or PRs.** Write "session A", "session B". The same goes for made-up names in tests
+- **Don't write real worktree names either.** Write something like `dev-worktree-a` (many of them come from session names)
+- **Don't write the names of other repositories either.** Write "repository A" (`repo-a` in identifiers and paths). This repository's own name is fine
+- When you copy a real reply or input as an example, also leave out home directory paths, email addresses and work ticket numbers (rewrite the content)

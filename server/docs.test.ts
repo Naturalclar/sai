@@ -156,7 +156,7 @@ test('/merge の再レビューの上限（#802）: スキル・docs/internals/t
   // scope=hold は「だけです」の文ごと置き換えて全体を読ませる（後ろの 1 文だけ外すと差分だけになる）
   assert.match(skill, /2 文を「PR 全体も読んでください。」に置き換えて/)
   assert.match(tooling, /衝突の無い載せ直しは読ませず数えず/)
-  assert.match(agents, /読ませ直すのは 2 回まで/)
+  assert.match(agents, /at most 2 re-reviews/)
   // 上限に当たったら止まる側（止めて人に返す一覧に入っている）
   assert.match(skill, /^5\. 再レビューの上限/m)
   // 最後の報告に回数を書く

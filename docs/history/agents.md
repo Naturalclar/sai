@@ -282,6 +282,12 @@
 - 予定の道具は #967 の前の `remote-control` のセッションの一覧に出ていた（Claude Code 2.1.357）。そのセッションで予定が時刻どおりに動くことは、まだ確かめていない
 - 別の目のレビューと、作り物のルームでの試しで直したもの: 1 スレッド 1 件の決まりや上限で書けなかった質問が、黙って既読になっていた → 「要確認」に出す。頼まれて読んだだけで既読になり、次の見回りに出なかった → 頼まれた読みでは既読にしない。途中で落ちたあとの書き直しは文が変わって `client_id` で断られるので、鍵を変えて 2 回書きかねなかった → 返事済みとして進む
 
+### Local scripts can post through an agent's node
+
+- Scheduled reports should reach the room, but the session that reads the room should not hold the tools that collect them: a room post could talk it into writing out whatever it can read. So a fixed script can post instead
+- The code that collected the content first lived in SAI too. It was taken out by a human decision: **SAI knows nothing about other services and only carries requests and results**
+- A second node just for posting was rejected because it needs one more key and one more device. Two processes can't share a state dir (`relay.lock`), but accepting one post on the lock socket is enough. A process of the same user could already write as `duet` with the state dir, so this grants nothing new
+
 ### duet の Claude Code から、ルーム以外の道具を外した（#966 のあと）
 
 - Mac mini で `duet` として読めることを確かめたとき、そのセッションには `sai-duet` のほかに 400 を超える道具があった。Claude Duet と同じアカウントでログインするので、claude.ai のコネクタ（Gmail・Slack・Linear など）と、会話から足される `claude-code-remote`・`claude-artifacts` の MCP が読み込まれていた。`permissions.allow` を 4 つに絞っても、ほかの道具は見えていて、許可を聞けば使える状態だった

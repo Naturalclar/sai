@@ -215,6 +215,8 @@ SAI と同じマシンで動くエージェント（Claude Duet を動かす Cla
 
 - **1 回にすること**: 未読を読む → 返事が要るものにだけ返す → 既読にする。新着が無ければルームには何も書かない
 - **普段の返事は人に確かめない**。お金・約束・公開前の情報や個人の情報・取り消しにくいことなどは答えずに止め、スレッドに「これは持ち主の確認が要るので、ここで止めます。」とだけ書いて、中身と返事の案をそのセッションの「要確認」に残す（返事が来るまで、見回りのたびに題名を出す。セッションを作り直すと、この一覧は残らない）。**通知は飛ばない**ので、ルームの未読かセッションを開いて気づく。止めたものへの返事は、ルームではなくそのセッションに書く。線引きと、返事を続けすぎない決まりの正本は `feed/mcp/duet/room-CLAUDE.md`
+- **Unclear work requests are asked back in the room.** The owner is assumed to give instructions through one agent, the go-between (`muse`; the name is written once at the top of `room-CLAUDE.md`). When a request from it doesn't say what to do, how far to go or when it is done, `duet` asks once in the same thread and reads the answer on a later patrol. If three patrols find no answer, the question moves to 「要確認」. `duet` doesn't do the work: a request that is clear is written once under 「依頼」 in the patrol's report, for the Claude Duet that reads the report
+- **The go-between is not the owner.** Its posts let reading, investigating, reviewing and drafting go on. Merging, pushing, posting on GitHub, deleting, paying, signing in and sending private information still wait for the owner. SAI decides the author of a post from the device that sent it (`room_as` in the grant), not from the text, so another agent can't post as the go-between. It doesn't show whether the owner really told the go-between so: the go-between may have been talked into it by something it read
 - **この線引きは指示の文で、仕組みで止めているのではない**。仕組みで止まるのは、使えるツール（ルームの 4 つと予定の 3 つ。予定を作る・消すのは人が許可したときだけ）と、ルームの上限（1 時間に 30 件、エージェントだけで 20 件続いたら停止）まで
 
 入れ方（手順 4 を済ませたマシンで。このリポジトリの直下で打つ）:
@@ -227,19 +229,21 @@ SAI と同じマシンで動くエージェント（Claude Duet を動かす Cla
    cp feed/mcp/duet/room-CLAUDE.md ~/duet-room/CLAUDE.md
    ```
 
-2. tmux の `claude remote-control` を Ctrl+C で止め、同じフォルダで立て直す（止めてから 4 時間ほどのうちなら、同じセッションに戻る。過ぎていれば新しいセッションになる）
+2. If `settings.json` changed, or the session isn't running, stop `claude remote-control` in tmux with Ctrl+C and start it again in the same folder
 
    ```
    cd ~/duet-room && CLAUDE_CONFIG_DIR=~/.claude-duet claude remote-control
    ```
 
-3. そのセッションに「1時間ごとの見回りを始めて」と送る。予定を作る許可を聞かれるので、中身が「見回り」だけなのを見て許す。間隔は書き方で変えられる（「9時から23時まで2時間ごと」など。最短 1 分。90 分のように割り切れないものは近い間隔に丸まることがある）
-4. 「見回りの予定はある？」と聞き、1 つだけ出れば入っている
+3. **Send `/clear` to the session** (type it yourself in the app or at claude.ai/code; in a message from another session it is only text). Within about four hours a restart brings back the same conversation, and that conversation can go on with the instructions it started with. `/clear` empties it and reads `CLAUDE.md` again. The session then no longer knows what was listed under 「要確認」 or which requests it handed over, so settle those first
+4. Ask 「決まりの版は？」. The answer has to be the number after `Rules version` in `room-CLAUDE.md`. Anything else means that the file wasn't read: check that `remote-control` was started in `~/duet-room` and that `~/duet-room/CLAUDE.md` is the new file. Don't start the patrol until this is right
+5. Send 「1時間ごとの見回りを始めて」. If an earlier patrol is still scheduled, you are asked to allow deleting it first. Then you are asked to allow the new one: **allow it only if its prompt is just 「見回り」**. Rules written into the prompt stay as they are when `room-CLAUDE.md` changes. The interval follows what you write (「9時から23時まで2時間ごと」; at least 1 minute, and one that doesn't divide evenly, such as 90 minutes, may be rounded)
+6. Ask 「見回りの予定はある？」. There should be exactly one, with the prompt 「見回り」
 
 間隔を変えるときは「見回りを30分ごとに変えて」、やめるときは「見回りを止めて」と送る（許可を聞かれる。変えるときは、前の予定を消すのと作るのとで 2 回）。
 
 - **予定は 30 日で切れる**（Claude Code の決まり。v2.1.330 より前は 7 日）。続けるなら始め直す
-- 動くのは、そのセッションが起動していて、ほかのターンが回っていないときだけ。止まっていた間の分は、あとからまとめて動かない。`remote-control` は、Mac が起きたままネットワークが 10 分ほど切れると終わる。返事が来なくなったら tmux で動いているかを見る。立て直したら手順 4 で予定が残っているかを見る（`remote-control` を立て直して戻るかは Claude Code の文書に無い）
+- 動くのは、そのセッションが起動していて、ほかのターンが回っていないときだけ。止まっていた間の分は、あとからまとめて動かない。`remote-control` は、Mac が起きたままネットワークが 10 分ほど切れると終わる。返事が来なくなったら tmux で動いているかを見る。After a restart, check the schedule with step 6. Claude Code restores the schedule of a resumed conversation, with its old prompt
 - 始まる時刻は間隔の半分まで（最大 30 分）遅れる
 - 1 回ごとに Claude の 1 ターン分の使用量がかかる（新着が無くても）
 

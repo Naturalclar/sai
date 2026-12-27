@@ -298,6 +298,7 @@ CLAUDE.md から移した「どう動くか」。守る決まりは CLAUDE.md、
 - `koffi`（tsnet-node の FFI）の install のスクリプトは `pnpm-workspace.yaml` の `allowBuilds` で通す
 - 雛形は `feed/mcp/duet/`（`settings.json` = Claude Code の `CLAUDE_CONFIG_DIR` に置く設定でルームの 4 つと `CronList` だけ許可し、`CronCreate`・`CronDelete` は毎回人に聞き（ルームの投稿に釣られて作った予定は、あとで直接の頼みに見えるため）、claude.ai のコネクタ・プラグイン・`claude-code-remote`・`claude-artifacts` と、外へ届く・仕事を始める組み込みの道具を外す、`room-CLAUDE.md` = 作業フォルダの `CLAUDE.md` にする文。リポジトリの中では `CLAUDE.md` の名前にしない）
 - **見回り**（決めた間隔で duet が自分で未読を読む）は、そのセッションの `CronCreate` が「見回り」の 1 語を流すだけで、手順・返事をする線・「余程のもの」・返事を続けすぎない決まりは `room-CLAUDE.md` に置く（予定の文に決まりを入れると、直しても組み直すまで古いまま動くため）。同じ投稿に 2 回返さないよう、`client_id` を返す相手の投稿の id から作らせる（`RoomStore.post()` が重なりを断る）。`Skill` と `ScheduleWakeup` は断ったままなので `/loop` は使わない
+- **Asking the go-between** is also only text in `room-CLAUDE.md` (「Requests for work」); SAI has no notion of a go-between. The `client_id` of a question is `ask:<id of the request>`, so `RoomStore.post()` refuses a second question about the same request. A hand-over (「依頼」) leaves no trace in the room, so not writing it twice depends on the ids in the session's earlier reports. `Rules version` at the top only shows whether the session loaded the file: raise it when the rules change
 
 ### テスト
 

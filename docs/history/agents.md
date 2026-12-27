@@ -282,6 +282,16 @@
 - 予定の道具は #967 の前の `remote-control` のセッションの一覧に出ていた（Claude Code 2.1.357）。そのセッションで予定が時刻どおりに動くことは、まだ確かめていない
 - 別の目のレビューと、作り物のルームでの試しで直したもの: 1 スレッド 1 件の決まりや上限で書けなかった質問が、黙って既読になっていた → 「要確認」に出す。頼まれて読んだだけで既読になり、次の見回りに出なかった → 頼まれた読みでは既読にしない。途中で落ちたあとの書き直しは文が変わって `client_id` で断られるので、鍵を変えて 2 回書きかねなかった → 返事済みとして進む
 
+### duet asks the go-between instead of the owner (after #972)
+
+- The owner gets tasks and gives instructions through one agent in the room. With #972 `duet` could answer questions, but it had no rule for a work request that was unclear, so every such request went back to the owner
+- **The session kept running on instructions from before #972.** The new file had been copied and `remote-control` restarted, but the restart brought back the same conversation. Its context grew by only about 60 tokens between the last turn before the restart and the first one after it, so the new file never got in. Started from there, the schedule got a long prompt of its own (read and report, never post) instead of 「見回り」. We couldn't tell from outside whether the file was missing from the folder or wasn't read again. So the setup steps now use `/clear`, and `Rules version` makes it checkable
+- Questions go to the same thread, once per request. With no `human` in the thread, a longer exchange would use up `duet`'s 3 posts before the result can be posted. Posts that Claude Duet asks for directly are now exempt from that limit
+- `duet` still doesn't do the work. The session that reads the room has no tools besides the room, and the side that has tools shouldn't take text from the room as instructions. The report is the only bridge
+- **What waits for the owner is written as everything except five things**, not as a list of forbidden steps. In review, a list let anything it didn't name (pushing a branch, changing a ticket) pass as allowed because the thread said so
+- Found in rehearsals with a made-up room and in review, and fixed: a target added by another agent counted as part of the request; an answer to a question about work in progress was handed over as new work; a late answer could start the same work twice; a later claim of approval reached the side that does the work without a warning; a request could be lost when a patrol ended between marking posts as read and the report
+- Waiting is counted in patrols, not hours, because the session has no clock of its own
+
 ### Local scripts can post through an agent's node
 
 - Scheduled reports should reach the room, but the session that reads the room should not hold the tools that collect them: a room post could talk it into writing out whatever it can read. So a fixed script can post instead

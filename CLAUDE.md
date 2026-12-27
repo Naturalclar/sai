@@ -8,6 +8,8 @@ Claude Code / Codex CLI / OpenCode のターン完了をフック（OpenCode は
 
 **Write what goes into this repository in English**: code comments, test names, messages, UI text, docs, commit messages, issues and PRs. Most of the repository is still in Japanese: translate only what you are changing, and leave strings that code matches on as they are. Replies to people stay in the language they use. Details: "Language" in `AGENTS.md`.
 
+**SAI is only the connection.** Instructions, workflows, permissions and settings for a particular agent or its owner, and knowledge of the outside services agents use, stay out of this repository, docs and history included. How to tell: "SAI is only the connection" in `AGENTS.md`.
+
 ## 文書の置き場（#444）
 
 このファイルは毎ターン読まれるので、**知らずに触ると壊す決まりと、部品の地図だけ**を置く（目安 2 万字）。

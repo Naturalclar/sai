@@ -11,6 +11,19 @@ The entry point for agents that work in this repository (Codex, OpenCode and oth
 - **Don't translate Japanese that something matches on** as a side effect of another change: strings that code compares or parses, text already saved in `~/.agent-feed`, and the headings and phrases quoted in Japanese below. Change those together with everything that reads them
 - **This rule is not about talking to people.** Reply in the language the person uses. The text that SAI asks a model to write for the person (the one-line digest, the suggested next message, the PR brief) stays in the language its prompt asks for
 
+## SAI is only the connection
+
+SAI shows sessions and connects agents: the room, its tools, who may use them, and the relays. **What goes on at either end of the connection stays out of this repository**, in every form: code, config, templates, tests, docs, `docs/history/`, issues and PRs. "Agent" here means one that connects from outside, through the room or `/mcp`. The CLIs whose sessions SAI runs (Claude Code, Codex, OpenCode) and the rules and skills for working on this repository aren't covered.
+
+- **How one particular agent behaves**: its instructions, when it reads the room, whom it asks, what it answers, how it hands work over
+- **How its owner works**: who brings their requests, what needs their yes, their schedule and tasks
+- **Settings of the agent's own program**: which tools it may use, its permissions, its other connections
+- **Outside services that agents use** (mail, calendars, issue trackers): what they hold, how to read them, what to report from them
+
+**Would someone who clones SAI and connects a different agent need this line?** If not, it belongs with whoever runs that agent. Don't leave a summary, a reason or a pointer to it here either. If a task needs both, put only the connection part in the PR and say in your report what you left out.
+
+These are fine: rules SAI enforces for every agent (limits, who counts as the author), how to connect an agent, and an agent's name as an example. A few agent names are still fixed in the code; don't add behavior that depends on which one it is.
+
 ## Showing an image in SAI (#704)
 
 - **Write `![name](path)` in the body of your reply.** Saying that you attached it, or only opening it with `view_image`, may not show it on the SAI screen the person is looking at

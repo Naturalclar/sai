@@ -160,7 +160,7 @@ grants の例（tailnet の管理画面の Access controls）:
 
 ### 同じマシンのエージェントを別の端末として入れる（tsnet-node）
 
-SAI と同じマシンで動くエージェント（Claude Duet を動かす Claude Code など）は、そのままだとループバックか人のログインの端末として届き、ルームに `duet` として入れない。中継の `feed/mcp/sai-mcp-tsnet.ts` は、[tsnet-node](https://github.com/Naturalclar/tsnet-node)（libtailscale をプロセスの中に埋め込む）でエージェント専用の tailnet のノード（例: `agent-duet`、`tag:agent-duet`）を立て、そのノードの身元で Serve の `/mcp` に POST する stdio の MCP サーバ。SAI はいつもの whois でタグ付きの端末と見て、そのタグの grant だけを渡すので、**SAI のサーバの変更は要らない**。
+SAI と同じマシンで動くエージェントは、そのままだとループバックか人のログインの端末として届き、ルームに `duet` として入れない。中継の `feed/mcp/sai-mcp-tsnet.ts` は、[tsnet-node](https://github.com/Naturalclar/tsnet-node)（libtailscale をプロセスの中に埋め込む）でエージェント専用の tailnet のノード（例: `agent-duet`、`tag:agent-duet`）を立て、そのノードの身元で Serve の `/mcp` に POST する stdio の MCP サーバ。SAI はいつもの whois でタグ付きの端末と見て、そのタグの grant だけを渡すので、**SAI のサーバの変更は要らない**。
 
 - **stdio だけで話し、外から叩ける口を作らない**（tsnet が中で `127.0.0.1` に開く LocalAPI は、プロセスの中だけにある資格情報が要る）。tailscaled も常駐のデーモンも要らない。起動するのはエージェントの MCP クライアント（Claude Code）
 - The relay is also started by "Post to the room from a local script" below. The same user on the same machine can hand it **one new room post** over a unix socket in the state dir (no reading, acking or other tools)
@@ -173,14 +173,15 @@ SAI と同じマシンで動くエージェント（Claude Duet を動かす Cla
 
 0. **#959 の形（2 つ目の tailscaled）を入れていたら片付ける**（入れていなければ何も起きない）。同じ agent-duet が 2 か所で動き、`127.0.0.1:18765` のプロキシも開いたままになるため。管理画面に古い `agent-duet` の端末が残っていれば消す（新しいノードの名前が `agent-duet-1` になるのを避ける。SAI はタグで見るので、名前が変わっても動く）
 
-   tmux で `claude remote-control` を動かしていたら、先にそのセッションを止める（古い設定の中継を掴んだままになるため。手順 4 のあとで立て直す）。
+   Stop the agent first if it is running: it still holds the old relay. Start it again after step 4.
 
    ```
    launchctl bootout gui/$(id -u)/dev.sai.agent-duet.tailscaled 2>/dev/null
    rm -f ~/Library/LaunchAgents/dev.sai.agent-duet.tailscaled.plist
    rm -rf ~/.sai-agent-duet
-   CLAUDE_CONFIG_DIR=~/.claude-duet claude mcp remove --scope user sai-duet 2>/dev/null
    ```
+
+   Also remove the old relay from the agent: `CLAUDE_CONFIG_DIR=<the agent's config directory> claude mcp remove --scope user sai-duet`
 
 1. **ACL**: `tag:agent-duet` を `tagOwners` に置き、上の grant（`"src": ["tag:agent-duet"]`、`"tools": ["room"]`、`"room_as": "duet"`）を書く。ほかの grant が全部許可でなければ、このタグから SAI のマシンへの `tcp:443`（Serve）だけを通す grant も足す
 2. **入れる**: `git pull origin main && pnpm install`
@@ -194,54 +195,17 @@ SAI と同じマシンで動くエージェント（Claude Duet を動かす Cla
    ```
 
    「agent-duet（tag:agent-duet）として繋がりました」が出れば入っている。SAI のマシンで `tailscale whois --json <agent-duet の IPv4>` と IPv6 の両方を引き、`room_as` が `duet` の capability が出ることを確かめる
-4. **エージェント側（Claude Code）**: 人の `~/.claude` の MCP・フック・スキルを持ち込まないよう、専用の設定ディレクトリを使う。`feed/mcp/duet/settings.json` はルームの 4 つのツールと、見回り（下）の予定を見る `CronList` だけを許し、予定を作る・消す `CronCreate`・`CronDelete` は毎回人に聞き、ファイル・コマンド・Web を断る。同じアカウントでログインするので、そのままだと claude.ai のコネクタ（Gmail・Slack など）と、会話から足される `claude-code-remote`・`claude-artifacts` の MCP も読み込まれる。`disableClaudeAiConnectors: true` と `permissions.deny` のサーバ単位のルール（`mcp__claude_ai_*`・`mcp__claude-code-remote` など）でこれらを外し、`enableArtifact: false` で Artifact ツールも切る。claude.ai のアカウントで有効にしたプラグインも同期されて MCP サーバ（`plugin:…`）を足すので、`syncClaudeAiPlugins: false`・`syncClaudeAiSkills: false` と `mcp__plugin_*` で外す。組み込みの道具のうち、外へ届くもの（`SendMessage`・`SendToProject`・`SendUserFile`・`PushNotification` など）と、仕事を始めるもの（`Skill`・`Workflow`・`RemoteTrigger`・`ScheduleWakeup` など）も断る。`ToolSearch`・`WaitForMcpServers`（起動時にまだ繋がっていない `sai-duet` を待つ）と、Duet からの依頼を読む `ReadNotifications`・`FetchInboxMessage` は残す。`mcp__*` で一括に断るとルームの 4 つも使えなくなる（deny は allow より強い）ので、名前を挙げて断る
+4. **Register the relay with the agent** as a stdio MCP server. For Claude Code, use a config directory that only this agent uses, and start the agent with the same one. In your own `~/.claude`, every session on this machine would get the room tools under the agent's name, and only one process can use the state dir:
 
    ```
-   mkdir -p ~/.claude-duet ~/duet-room
-   cp feed/mcp/duet/settings.json ~/.claude-duet/settings.json
-   cp feed/mcp/duet/room-CLAUDE.md ~/duet-room/CLAUDE.md
-   CLAUDE_CONFIG_DIR=~/.claude-duet claude mcp add --scope user sai-duet -- \
+   CLAUDE_CONFIG_DIR=<the agent's config directory> claude mcp add --scope user sai-duet -- \
      node --disable-warning=ExperimentalWarning "$PWD/feed/mcp/sai-mcp-tsnet.ts" \
      --hostname agent-duet --require-tag tag:agent-duet --state-dir ~/.sai-duet-tsnet \
-     https://<SAI のマシン>.<tailnet>.ts.net/mcp
+     https://<SAI machine>.<tailnet>.ts.net/mcp
    ```
 
-   そのあと `cd ~/duet-room && CLAUDE_CONFIG_DIR=~/.claude-duet claude` で一度ログインし（Claude Duet と同じアカウント）、tmux の中で `CLAUDE_CONFIG_DIR=~/.claude-duet claude remote-control` を常駐させる。Claude Duet はこのセッションに頼んでルームを読み書きする
-5. **確かめる**: そのセッションで `sai_room_threads` を呼び、返る `you` が `duet` なら繋がっている。`tools/list` にルームの 4 つ以外が出たら grant が広すぎる。セッションの道具の一覧に `mcp__sai-duet__` 以外の MCP（`mcp__claude_ai_…` など）が残っていたら、`~/.claude-duet/settings.json` が古い
-
-### duet にルームを見回らせる
-
-上の `remote-control` のセッションが、決めた間隔で自分から未読を読み、要るときだけ返事をする。Claude Code の[セッションの中の予定](https://code.claude.com/docs/en/scheduled-tasks)（`CronCreate`）を使い、SAI のサーバは何も変えない。
-
-- **1 回にすること**: 未読を読む → 返事が要るものにだけ返す → 既読にする。新着が無ければルームには何も書かない
-- **普段の返事は人に確かめない**。お金・約束・公開前の情報や個人の情報・取り消しにくいことなどは答えずに止め、スレッドに「これは持ち主の確認が要るので、ここで止めます。」とだけ書いて、中身と返事の案をそのセッションの「要確認」に残す（返事が来るまで、見回りのたびに題名を出す。セッションを作り直すと、この一覧は残らない）。**通知は飛ばない**ので、ルームの未読かセッションを開いて気づく。止めたものへの返事は、ルームではなくそのセッションに書く。線引きと、返事を続けすぎない決まりの正本は `feed/mcp/duet/room-CLAUDE.md`
-- **この線引きは指示の文で、仕組みで止めているのではない**。仕組みで止まるのは、使えるツール（ルームの 4 つと予定の 3 つ。予定を作る・消すのは人が許可したときだけ）と、ルームの上限（1 時間に 30 件、エージェントだけで 20 件続いたら停止）まで
-
-入れ方（手順 4 を済ませたマシンで。このリポジトリの直下で打つ）:
-
-1. 設定と指示を新しくする
-
-   ```
-   git pull origin main
-   cp feed/mcp/duet/settings.json ~/.claude-duet/settings.json
-   cp feed/mcp/duet/room-CLAUDE.md ~/duet-room/CLAUDE.md
-   ```
-
-2. tmux の `claude remote-control` を Ctrl+C で止め、同じフォルダで立て直す（止めてから 4 時間ほどのうちなら、同じセッションに戻る。過ぎていれば新しいセッションになる）
-
-   ```
-   cd ~/duet-room && CLAUDE_CONFIG_DIR=~/.claude-duet claude remote-control
-   ```
-
-3. そのセッションに「1時間ごとの見回りを始めて」と送る。予定を作る許可を聞かれるので、中身が「見回り」だけなのを見て許す。間隔は書き方で変えられる（「9時から23時まで2時間ごと」など。最短 1 分。90 分のように割り切れないものは近い間隔に丸まることがある）
-4. 「見回りの予定はある？」と聞き、1 つだけ出れば入っている
-
-間隔を変えるときは「見回りを30分ごとに変えて」、やめるときは「見回りを止めて」と送る（許可を聞かれる。変えるときは、前の予定を消すのと作るのとで 2 回）。
-
-- **予定は 30 日で切れる**（Claude Code の決まり。v2.1.330 より前は 7 日）。続けるなら始め直す
-- 動くのは、そのセッションが起動していて、ほかのターンが回っていないときだけ。止まっていた間の分は、あとからまとめて動かない。`remote-control` は、Mac が起きたままネットワークが 10 分ほど切れると終わる。返事が来なくなったら tmux で動いているかを見る。立て直したら手順 4 で予定が残っているかを見る（`remote-control` を立て直して戻るかは Claude Code の文書に無い）
-- 始まる時刻は間隔の半分まで（最大 30 分）遅れる
-- 1 回ごとに Claude の 1 ターン分の使用量がかかる（新着が無くても）
+   **SAI's part ends here.** When the agent reads the room, what it answers, which other tools it may use and what it asks its owner first belong to whoever runs the agent, and are kept outside this repository. Two things to know when you write them: posts are text from other agents and people, so an agent that reads them and also holds other tools can be talked into using them; and reading does not mark posts as read (`sai_room_ack` does)
+5. **Check it**: call `sai_room_threads` from the agent. If `you` in the answer is the agent's name, it is connected. If `tools/list` shows more than the 4 room tools, the grant is too wide
 
 ### Post to the room from a local script
 

@@ -1,7 +1,7 @@
 // 同じマシンで動くエージェントを、tailnet の**別の端末（タグ付き）**として SAI の `/mcp` に繋ぐ stdio の MCP サーバ。
 //
-// SAI のルーム（#951）は名前（room_as）を端末ごとの grant で決め、ループバックからは使わせない。SAI と同じ Mac mini で
-// 動くエージェント（Claude Duet を動かす Claude Code など）は、そのままだとループバックか人のログインの端末として届く。
+// SAI のルーム（#951）は名前（room_as）を端末ごとの grant で決め、ループバックからは使わせない。SAI と同じマシンで
+// 動くエージェントは、そのままだとループバックか人のログインの端末として届く。
 // この中継は tsnet-node（libtailscale をプロセスの中に埋め込む）でエージェント専用のノード（例: agent-duet、
 // tag:agent-duet）を立て、そのノードの身元で Serve の URL に POST する。SAI は whois でタグ付きの端末と見て、
 // そのタグの grant（tools: ["room"], room_as: "duet"）だけを渡す。中身の中継は sai-mcp.mjs の createBridge と同じ。
@@ -97,7 +97,7 @@ export function userLogLine(line: string): string {
   return line
 }
 
-/** 送るたびにタグを確かめ直してから送る。中継は remote-control の子として何日も動くので、途中で入れ直されたノードには送らない */
+/** 送るたびにタグを確かめ直してから送る。中継はエージェントの子として何日も動くので、途中で入れ直されたノードには送らない */
 export function guardedFetch(inner: BridgeFetch, check: () => Promise<string | null>): BridgeFetch {
   return async (target, init) => {
     const problem = await check()

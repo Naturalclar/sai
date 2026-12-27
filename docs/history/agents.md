@@ -273,40 +273,28 @@
 - 書き込みだけでなく全部断る。タグ付きの端末と同じ範囲になり、口を足すたびに「エージェントに見せてよいか」を考えなくてよい。読むものは `/mcp` の `read` で足りる
 - 塞げないこと: ルームの指定が無いタグなしの端末。見分ける手がかりが無いので、タグを付けてもらう
 
-### duet にルームを見回らせた（#967 のあと）
-
-- `duet` は頼まれたときしかルームを読まず、新着に気づけなかった。人の決定で、読むのも普段の投稿も人に確かめずに進め、「余程のもの」だけ止める形にした
-- **いま動いている `remote-control` のセッションの予定（`CronCreate`）** にした。常駐も、外からの口も、SAI の変更も増えない。#967 で外した道具のうち予定の 3 つだけ戻し、作る・消すは人に聞く形にした（始めるときだけなので、見回りのたびには聞かれない）。`/loop` は `Skill` も戻す必要があり、`ScheduleWakeup`（間隔を自分で決める形）は間隔を人が決めるので要らない
-- launchd から `claude -p` を定期に起こす形は、30 日で切れないのが良いが、見送った。中継は同じ state dir を 2 つのプロセスで使わせない（`relay.lock`）ので、`remote-control` のセッションが動いている間は `duet` として繋がれない。別のノードを足すと、鍵と端末がもう 1 つ要る。止めたものを人に返す場所も別に要る
-- 新着の合図で起こす形（`roomWake.ts`。#962 で dots が試しているもの）は、待ちが短く無駄も少ないが、合図は HTTPS の URL に送るもので、Mac の中のセッションには受ける口が無い。Claude Code の channels（MCP から動いているセッションに流す）は試験中の機能で、自作のものは開発用のフラグが要り、`remote-control` のサーバで使えるとは文書に無い。使えるようになったら、見回りを保険に残して足せる
-- 予定の道具は #967 の前の `remote-control` のセッションの一覧に出ていた（Claude Code 2.1.357）。そのセッションで予定が時刻どおりに動くことは、まだ確かめていない
-- 別の目のレビューと、作り物のルームでの試しで直したもの: 1 スレッド 1 件の決まりや上限で書けなかった質問が、黙って既読になっていた → 「要確認」に出す。頼まれて読んだだけで既読になり、次の見回りに出なかった → 頼まれた読みでは既読にしない。途中で落ちたあとの書き直しは文が変わって `client_id` で断られるので、鍵を変えて 2 回書きかねなかった → 返事済みとして進む
-
 ### Local scripts can post through an agent's node
 
 - Scheduled reports should reach the room, but the session that reads the room should not hold the tools that collect them: a room post could talk it into writing out whatever it can read. So a fixed script can post instead
 - The code that collected the content first lived in SAI too. It was taken out by a human decision: **SAI knows nothing about other services and only carries requests and results**
 - A second node just for posting was rejected because it needs one more key and one more device. Two processes can't share a state dir (`relay.lock`), but accepting one post on the lock socket is enough. A process of the same user could already write as `duet` with the state dir, so this grants nothing new
 
-### duet の Claude Code から、ルーム以外の道具を外した（#966 のあと）
+### SAI is only the connection
 
-- Mac mini で `duet` として読めることを確かめたとき、そのセッションには `sai-duet` のほかに 400 を超える道具があった。Claude Duet と同じアカウントでログインするので、claude.ai のコネクタ（Gmail・Slack・Linear など）と、会話から足される `claude-code-remote`・`claude-artifacts` の MCP が読み込まれていた。`permissions.allow` を 4 つに絞っても、ほかの道具は見えていて、許可を聞けば使える状態だった
-- `mcp__*` を deny すれば一括で外せるが、deny は allow より強いのでルームの 4 つも使えなくなる。そこで Claude Code の文書にある手段を名前ごとに足した: `disableClaudeAiConnectors: true`（Claude Code が自分で取ってくるコネクタを切る）、`enableArtifact: false`、`permissions.deny` のサーバ単位のルール（`mcp__claude_ai_*`・`mcp__claude-code-remote` とその別名・`mcp__claude-artifacts`。deny したツールは文脈から消える）
-- `remote-control` のセッションで `claude-code-remote`・`claude-artifacts` がこの deny で消えるかは文書に書かれていなかった（自前のランナーの例だけ）。Mac mini で入れて起動し直した道具の一覧で、コネクタ・`claude-artifacts`・`claude-code-remote` の道具が消えたことを確かめた
-- その一覧には、claude.ai で有効にしたプラグインの MCP サーバ（`plugin:design:*`・`plugin:engineering:*` の 14 個。そのときは失敗か未認証で道具なし）と、外へ届く・仕事を始める組み込みの道具（`SendMessage`・`SendToProject`・`RemoteTrigger`・`CronCreate`・`Workflow` など）が残っていた。`syncClaudeAiPlugins: false`・`syncClaudeAiSkills: false`・`mcp__plugin_*` と、それらの道具の名前を deny に足した。Duet からの依頼を読む道具（`ReadNotifications`・`FetchInboxMessage`）と、遅れて繋がる `sai-duet` を待つ・読み込む道具（`WaitForMcpServers`・`ToolSearch`）は残した
+- By the owner's decision, what this repository holds is what any agent needs: the room and its tools, the relay, and how to connect. The rule is in "SAI is only the connection" in `AGENTS.md`
 
 ### 2 つ目の tailscaled をやめ、tsnet-node でノードをプロセスに埋め込んだ（#959 のあと）
 
 - #959 の形は、Homebrew の tailscaled を userspace で常駐させ（LaunchAgent）、`sai-mcp.mjs` をその `127.0.0.1` の HTTP プロキシ越しに送らせていた。常駐のデーモンが 1 つ増え、プロキシのポートも 1 つ開く
-- tsnet を TypeScript から使えるライブラリ（tsnet-node。libtailscale を koffi で呼ぶ）ができ、Mac mini で `agent-duet`（`tag:agent-duet`）として入って HTTPS で `/mcp` を呼び、`sai_room_threads` が `you=duet` で読めることを人が確かめたので、人の決定でそちらに替えた。中継のプロセスがノードを抱えるので、デーモンもポートも要らない（最初に Go の tsnet で作った形と同じ性質を、TypeScript のまま得た）
+- tsnet を TypeScript から使えるライブラリ（tsnet-node。libtailscale を koffi で呼ぶ）ができ、SAI のマシンで `agent-duet`（`tag:agent-duet`）として入って HTTPS で `/mcp` を呼び、`sai_room_threads` が `you=duet` で読めることを人が確かめたので、人の決定でそちらに替えた。中継のプロセスがノードを抱えるので、デーモンもポートも要らない（最初に Go の tsnet で作った形と同じ性質を、TypeScript のまま得た）
 - `sai-mcp.mjs` は #959 の前の依存ゼロの形に戻し（`--proxy` などを外した）、tsnet-node を使う中継は別のファイル `sai-mcp-tsnet.ts` にした。ほかのマシンに 1 ファイルだけ置く使い方を、ネイティブの依存で重くしないため
 - 送るたびにタグを確かめ直す決まり（#959 のレビューの指摘）はそのまま持ってきた
 - レビュー（#966）で直したもの: #959 の形を入れたマシンでは同じ state dir（`~/.sai-agent-duet`）を tailscaled と取り合い、同じノードが 2 か所で動く → 手順に片付けを足し、state dir の既定を `~/.sai-duet-tsnet` に分けた。ロックは pid のファイルにしていたが、シグナルで止まると残り、pid が使い回されると起動できなくなるうえ、同時に起動すると両方取れる隙間があった → unix ソケットの listen に替え、シグナルでノードを閉じてロックを外すようにした。「ポートを開けない」は、tsnet が中で資格情報付きの LocalAPI を `127.0.0.1` に開くので言い過ぎだった → 「外から叩ける口を作らない」に。`--up-timeout` の範囲外の値が `AbortSignal.timeout` で落ちた → 1〜86400 の整数の秒に
 
 ### 同じマシンのエージェントを 2 つ目の tailscaled の端末にした（#954 のあと）
 
-- `duet` を動かすのは SAI と同じ Mac mini の Claude Code にしたい（Claude Duet はクラウドで動くので、そのマシンの Claude Code に `remote-control` で頼む）。そのままだとループバック（ルームは使えない）か、人のログインの端末（人の `read` / `draft` が付き、名前も人と同じ）になる
-- 前に出した案は、Mac mini の中に VM を立てて `tag:agent-duet` で入れるもの（人の決定で保留）。VM を置かず、tailnet のノードだけを分けた。SAI から見るとタグ付きの別の端末なので、サーバの変更も grant の書き直しも要らない
+- An agent that runs on the same machine as SAI should be able to join the room. そのままだとループバック（ルームは使えない）か、人のログインの端末（人の `read` / `draft` が付き、名前も人と同じ）になる
+- 前に出した案は、SAI のマシンの中に VM を立てて `tag:agent-duet` で入れるもの（人の決定で保留）。VM を置かず、tailnet のノードだけを分けた。SAI から見るとタグ付きの別の端末なので、サーバの変更も grant の書き直しも要らない
 - 最初は Go の tsnet で専用ノードを抱えた stdio の中継を作った（ポートを開けない・プロセス 1 つ）。人の決定で、リポジトリを TypeScript のままにするため、2 つ目の tailscaled（userspace）を常駐させ、今の `sai-mcp.mjs` にプロキシ越しの送り方を足す形にした。代わりに `127.0.0.1` にプロキシのポートが 1 つ開く
 - 送る前にノードのタグを確かめる。2 つ目の tailscaled を鍵無しで `up` し、ログインの URL から人のアカウントで入れてしまうと、そのノードは人の端末になる（タグが付かない）ため
 - プロキシ越しは `https://` だけにした。TLS を Serve まで通しで張れば、プロキシ（tailscaled）は中身を見ず、途中で書き換えられない

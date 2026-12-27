@@ -36,7 +36,7 @@ export const SOURCE_HINT: Record<PermissionSourceKind, string> = {
  * 許可モードの名前。値は Claude Code のフックのペイロードの permission_mode そのまま。
  * **名前は英語**（#271）: Claude Code 自身が端末の Shift+Tab で出す言い回し（`accept edits on` /
  * `bypass permissions on` / `plan mode on` など。2.1.266 のバイナリで確認）に揃え、端末と SAI で
- * 同じモードが別の名前に見えないようにする。UI 文言を日本語で書く方針の例外で、**例外は名前だけ**。
+ * 同じモードが別の名前に見えないようにする。
  * 何が起きるかの説明は `MODE_HINT`（日本語）に分けてある
  */
 export const MODE_LABEL: Record<PermissionMode, string> = {

@@ -27,7 +27,7 @@ export function isDigestUsageReason(value: unknown): value is DigestUsageReason 
   return typeof value === 'string' && (DIGEST_USAGE_REASONS as readonly string[]).includes(value)
 }
 
-/** 画面のメニューの並び。文言は日本語（UI 文言の方針どおり） */
+/** The order of the menu on screen */
 export const DIGEST_FEEDBACK_REASONS: readonly { id: DigestFeedbackReason; label: string }[] = [
   { id: 'meaning', label: '意味が変わった' },
   // 話の筋が落ちた（#359）。溜まったものが、直しが効いたかの物差しになる

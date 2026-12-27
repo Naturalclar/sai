@@ -11,7 +11,6 @@ export const MODEL_LABEL_MAX = 14
 /**
  * メニューの選択肢の名前（#282）。**名前は英語**で、隣の許可モード（`shared/permissions.ts` の `MODE_LABEL`。#271）と
  * 揃える。言い回しは Claude Code 自身のモデル選択（`Default (recommended)` / `Custom model`。2.1.266 で確認）。
- * 例外は名前だけで、何が起きるか（`CLI に任せる`）やモーダルの説明は日本語のまま。
  * 未設定のボタンが許可モードと同じ `Default` になるのは意図的（どちらも「CLI に任せる」で同じ意味）
  */
 export const MODEL_DEFAULT_LABEL = 'Default'

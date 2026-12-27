@@ -22,7 +22,7 @@ export const USAGE = `usage: pnpm decisions [--days <n>] [--json]   （このリ
   --json       1 行 1 項目の JSON で出す`
 
 /** 一覧の終わりに付ける注記（見出しを読むだけなので、決まりから外れた書き方は拾えない・決まったと読み違えることがある。#763） */
-export const NOTE = '※ 決まった見出しで書かれていない項目は拾えません（書き方は AGENTS.md の「決めることの書き方」）'
+export const NOTE = '※ 決まった見出しで書かれていない項目は拾えません（書き方は AGENTS.md の "Writing down decisions"）'
 
 /** 閉じた issue を遡る日数の既定 */
 export const DECISIONS_CLOSED_DAYS = 14

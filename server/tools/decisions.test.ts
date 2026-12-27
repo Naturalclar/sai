@@ -283,6 +283,22 @@ test('pendingOf: PR は本文の「人が決めること」を全部。「変え
   assert.deepEqual(pendingOf({ ...pr, body: '## 人が決めること\n\nなし\n' }), [])
 })
 
+test('pendingOf: a PR lists what is under "For the owner to decide", and the older Japanese heading is still read', () => {
+  const pr = (body: string): DecisionSource => ({ kind: 'pr', number: 21, title: 'Add colours', state: 'open', createdAt: '2026-10-03T15:30:00Z', comments: [], body })
+  const texts = (body: string) => pendingOf(pr(body)).map((p) => p.text)
+  assert.deepEqual(texts('## How\n- a\n\n## For the owner to decide\n\n- Is blue fine as the default?\n- Is 8 the limit?\n\n## Provisional values\n- limit 8\n'), ['Is blue fine as the default?', 'Is 8 the limit?'])
+  assert.deepEqual(texts('## **For the owner to decide** (2)\n- a\n'), ['a'])
+  assert.deepEqual(texts('## 人が決めること\n- b\n'), ['b'])
+  assert.deepEqual(texts('## For the owner to decide\n\nNone\n'), [])
+  assert.deepEqual(texts('## Not for the owner to decide\n- a\n'), [])
+})
+
+test('pendingOf: an issue written in English around the fixed Japanese headings, as AGENTS.md asks', () => {
+  const src = issue({ body: '## 決めること\n1. Which default colour? (おすすめ: blue)\n2. How many colours?\n', comments: [{ createdAt: '2026-10-03T00:00:00Z', body: '## 決めたこと（2026-10-03）\n- 決めること 1: blue\n\n### まだ決めていないこと\n- 決めること 2\n' }] })
+  assert.deepEqual(pendingOf({ ...src, comments: [] }).map((p) => [p.n, p.recommend]), [[1, 'おすすめ: blue'], [2, undefined]])
+  assert.deepEqual(pendingOf(src).map((p) => [p.n, p.text]), [[2, 'How many colours?']])
+})
+
 test('pendingAll / render: 番号の新しい順に並べ、1 件ごとに見出し 1 行・項目 1 行・おすすめ 1 行。本文は載せない', () => {
   const lines = render(pendingAll([issue({ body: BODY }), { ...issue({ number: 30, title: '閉じたもの', state: 'closed' }), comments: [{ createdAt: '2026-10-05T00:00:00Z', body: '### 決めないまま閉じること\n- 残り' }] }, { kind: 'pr', number: 20, title: '色を足す', state: 'open', createdAt: '2026-10-03T00:00:00Z', comments: [], body: '## 人が決めること\n- よいか' }]))
   assert.deepEqual(lines, [

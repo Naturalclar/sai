@@ -4,7 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 何のリポジトリか
 
-Claude Code / Codex CLI / OpenCode のターン完了をフック（OpenCode はプラグイン）で `~/.agent-feed/YYYY-MM-DD.jsonl` に集め（**agent-feed** = `feed/`）、ローカルの画面で眺める（**SAI** = `server/` + `web/`）。詳細は README.md（何をするものか・セットアップ）と `docs/`。コメント・コミットメッセージ・UI 文言は日本語で書く。
+Claude Code / Codex CLI / OpenCode のターン完了をフック（OpenCode はプラグイン）で `~/.agent-feed/YYYY-MM-DD.jsonl` に集め（**agent-feed** = `feed/`）、ローカルの画面で眺める（**SAI** = `server/` + `web/`）。詳細は README.md（何をするものか・セットアップ）と `docs/`。
+
+**Write what goes into this repository in English**: code comments, test names, messages, UI text, docs, commit messages, issues and PRs. Most of the repository is still in Japanese: translate only what you are changing, and leave strings that code matches on as they are. Replies to people stay in the language they use. Details: "Language" in `AGENTS.md`.
 
 ## 文書の置き場（#444）
 
